@@ -3,11 +3,12 @@
 .env.local
 .env.*.local
 
-# Node
+# Node & TypeScript
 node_modules/
 dist/
 dist-ssr/
 *.local
+*.tsbuildinfo
 
 # Python
 venv/

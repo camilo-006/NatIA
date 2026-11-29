@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LevelSelector } from './components/LevelSelector';
 import { MessageList } from './components/MessageList';
 import { NatiaOrb } from './components/NatiaOrb';
@@ -20,6 +20,13 @@ function formatTime(seconds: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
+function createTurnId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function toHistory(turns: ChatTurn[]): HistoryTurn[] {
   return turns
     .flatMap<HistoryTurn>((turn) => [
@@ -36,12 +43,27 @@ export function App() {
   const [apiError, setApiError] = useState<string | null>(null);
 
   const turnsRef = useRef<ChatTurn[]>(turns);
-  turnsRef.current = turns;
   const levelRef = useRef<Level>(level);
-  levelRef.current = level;
   const abortRef = useRef<AbortController | null>(null);
 
-  const speech = useSpeech();
+  useEffect(() => {
+    turnsRef.current = turns;
+  }, [turns]);
+
+  useEffect(() => {
+    levelRef.current = level;
+  }, [level]);
+
+  const {
+    isSupported: speechSupported,
+    isSpeaking,
+    pulseRef: speechPulseRef,
+    unlock: unlockSpeech,
+    speak,
+    speakFeedback,
+    speakTurn,
+    stop: stopSpeech,
+  } = useSpeech();
 
   const submitRecording = useCallback(
     async (recording: RecordingResult) => {
@@ -57,9 +79,9 @@ export function App() {
           toHistory(turnsRef.current),
           controller.signal,
         );
-        const turn: ChatTurn = { ...result, id: crypto.randomUUID() };
+        const turn: ChatTurn = { ...result, id: createTurnId() };
         setTurns((prev) => [...prev, turn]);
-        speech.speakTurn(result.reply_en, result.correction_es, result.pronunciation_tip);
+        speakTurn(result.reply_en, result.correction_es, result.pronunciation_tip);
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return;
         setApiError(
@@ -72,30 +94,46 @@ export function App() {
         abortRef.current = null;
       }
     },
-    [speech],
+    [speakTurn],
   );
 
-  const recorder = useAudioRecorder({ onAutoStop: (result) => void submitRecording(result) });
+  const handleAutoStop = useCallback(
+    (result: RecordingResult) => {
+      void submitRecording(result);
+    },
+    [submitRecording],
+  );
 
-  const orbState: OrbState = recorder.isRecording
+  const {
+    isRecording,
+    elapsed,
+    error: recorderError,
+    audioLevelRef,
+    start: startRecording,
+    stop: stopRecording,
+    cancel: cancelRecording,
+    clearError: clearRecorderError,
+  } = useAudioRecorder({ onAutoStop: handleAutoStop });
+
+  const orbState: OrbState = isRecording
     ? 'listening'
     : isLoading
       ? 'thinking'
-      : speech.isSpeaking
+      : isSpeaking
         ? 'speaking'
         : 'idle';
 
   const handleOrbClick = useCallback(async () => {
-    speech.unlock();
+    unlockSpeech();
     if (isLoading) return;
 
-    if (speech.isSpeaking) {
-      speech.stop();
+    if (isSpeaking) {
+      stopSpeech();
       return;
     }
 
-    if (recorder.isRecording) {
-      const result = await recorder.stop();
+    if (isRecording) {
+      const result = await stopRecording();
       if (result) {
         await submitRecording(result);
       } else {
@@ -105,20 +143,38 @@ export function App() {
     }
 
     setApiError(null);
-    await recorder.start();
-  }, [isLoading, recorder, speech, submitRecording]);
+    await startRecording();
+  }, [isLoading, isRecording, isSpeaking, startRecording, stopRecording, stopSpeech, submitRecording, unlockSpeech]);
+
+  const handleReplay = useCallback(
+    (text: string) => {
+      if (isRecording || isLoading) return;
+      unlockSpeech();
+      speak(text);
+    },
+    [isLoading, isRecording, speak, unlockSpeech],
+  );
+
+  const handleReplayFeedback = useCallback(
+    (correctionEs?: string | null, pronunciationTip?: string | null) => {
+      if (isRecording || isLoading) return;
+      unlockSpeech();
+      speakFeedback(correctionEs, pronunciationTip);
+    },
+    [isLoading, isRecording, speakFeedback, unlockSpeech],
+  );
 
   const clearSession = useCallback(() => {
     abortRef.current?.abort();
-    speech.stop();
-    recorder.cancel();
+    stopSpeech();
+    cancelRecording();
     setTurns([]);
     setApiError(null);
-    recorder.clearError();
+    clearRecorderError();
     setIsLoading(false);
-  }, [recorder, speech]);
+  }, [cancelRecording, clearRecorderError, stopSpeech]);
 
-  const errorMessage = recorder.error ?? apiError;
+  const errorMessage = recorderError ?? apiError;
 
   const orbAriaLabel = useMemo(() => {
     if (orbState === 'listening') return 'Detener grabación y enviar';
@@ -139,11 +195,11 @@ export function App() {
         <h1 className="bg-gradient-to-r from-[#6366F1] to-[#3B82F6] bg-clip-text text-xl font-bold tracking-tight text-transparent">
           NatIA
         </h1>
-        <LevelSelector value={level} onChange={setLevel} disabled={recorder.isRecording || isLoading} />
+        <LevelSelector value={level} onChange={setLevel} disabled={isRecording || isLoading} />
         <button
           type="button"
           onClick={clearSession}
-          disabled={turns.length === 0 && !errorMessage && !isLoading && !recorder.isRecording}
+          disabled={turns.length === 0 && !errorMessage && !isLoading && !isRecording}
           aria-label="Limpiar sesión"
           title="Limpiar sesión"
           className="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-[#111827]/80 text-slate-400 transition hover:text-slate-100 active:scale-90 disabled:opacity-40"
@@ -160,8 +216,8 @@ export function App() {
       <section className="relative z-10 flex shrink-0 flex-col items-center pt-2">
         <NatiaOrb
           state={orbState}
-          audioLevelRef={recorder.audioLevelRef}
-          speechPulseRef={speech.pulseRef}
+          audioLevelRef={audioLevelRef}
+          speechPulseRef={speechPulseRef}
           onClick={() => void handleOrbClick()}
           disabled={isLoading}
           ariaLabel={orbAriaLabel}
@@ -175,7 +231,7 @@ export function App() {
           {STATE_LABEL[orbState]}
           {orbState === 'listening' && (
             <span className="ml-2 tabular-nums text-cyan-400/80">
-              {formatTime(recorder.elapsed)} / {formatTime(MAX_RECORDING_SECONDS)}
+              {formatTime(elapsed)} / {formatTime(MAX_RECORDING_SECONDS)}
             </span>
           )}
         </p>
@@ -203,9 +259,10 @@ export function App() {
         ) : (
           <MessageList
             turns={turns}
-            onReplay={speech.speak}
-            onReplayFeedback={speech.speakFeedback}
-            canSpeak={speech.isSupported}
+            onReplay={handleReplay}
+            onReplayFeedback={handleReplayFeedback}
+            canSpeak={speechSupported}
+            disableReplay={isRecording || isLoading}
           />
         )}
       </main>

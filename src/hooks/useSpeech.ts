@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const isSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
 
@@ -62,23 +62,32 @@ function pickBestSpanishVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVo
 /**
  * Splits a Spanish correction containing quoted English words/phrases into alternating
  * Spanish and English speech segments so each language is pronounced natively.
+ * Handles English contractions (e.g. "I don't went", 'I didn't go') without splitting on apostrophes.
  */
 export function splitBilingualFeedback(text: string): SpeechSegment[] {
   const cleaned = text.trim();
   if (!cleaned) return [];
 
   const segments: SpeechSegment[] = [];
-  // Matches double quotes ("...") or single quotes ('...') enclosing at least 1 letter
-  const quoteRegex = /["“”'‘’]([A-Za-z0-9][^"“”'‘’]{0,120})["“”'‘’]/g;
+  const hasWordChar = /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]/;
+  // Branch 1: Double quotes ("..." / “...”) allowing apostrophes/contractions inside.
+  // Branch 2: Single quotes ('...' / ‘...’) bounded by non-word chars, allowing internal apostrophes.
+  const quoteRegex =
+    /(?:["“]([A-Za-z0-9][^"“”]{0,160})["”])|(?:(^|[\s(,;:¡¿])['‘]([A-Za-z0-9](?:[^'‘’]|['’][A-Za-z]){0,160})['’](?=[\s).,;:!?]|$))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
   while ((match = quoteRegex.exec(cleaned)) !== null) {
-    const before = cleaned.slice(lastIndex, match.index).trim();
-    if (before) {
+    const doubleQuoted = match[1];
+    const singlePrefix = match[2] ?? '';
+    const singleQuoted = match[3];
+    const quoteStart = doubleQuoted !== undefined ? match.index : match.index + singlePrefix.length;
+    const englishPhrase = (doubleQuoted ?? singleQuoted ?? '').trim();
+
+    const before = cleaned.slice(lastIndex, quoteStart).trim();
+    if (before && hasWordChar.test(before)) {
       segments.push({ text: before, lang: 'es' });
     }
-    const englishPhrase = match[1].trim();
     if (englishPhrase) {
       segments.push({ text: englishPhrase, lang: 'en' });
     }
@@ -86,11 +95,8 @@ export function splitBilingualFeedback(text: string): SpeechSegment[] {
   }
 
   const remaining = cleaned.slice(lastIndex).trim();
-  if (remaining) {
-    // Discard standalone punctuation left right after a quote (e.g., "." or ",")
-    if (/[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]/.test(remaining)) {
-      segments.push({ text: remaining, lang: 'es' });
-    }
+  if (remaining && hasWordChar.test(remaining)) {
+    segments.push({ text: remaining, lang: 'es' });
   }
 
   return segments.length > 0 ? segments : [{ text: cleaned, lang: 'es' }];
@@ -105,6 +111,8 @@ export function useSpeech() {
   const esVoiceRef = useRef<SpeechSynthesisVoice | null>(null);
   const unlockedRef = useRef(false);
   const sessionIdRef = useRef(0);
+  /** Retain active utterances so Chromium does not garbage-collect them mid-speech. */
+  const utterancesRef = useRef<SpeechSynthesisUtterance[]>([]);
 
   useEffect(() => {
     if (!isSupported) return undefined;
@@ -115,9 +123,18 @@ export function useSpeech() {
       esVoiceRef.current = pickBestSpanishVoice(voices);
     };
     loadVoices();
-    synth.addEventListener('voiceschanged', loadVoices);
+    if (typeof synth.addEventListener === 'function') {
+      synth.addEventListener('voiceschanged', loadVoices);
+    } else {
+      synth.onvoiceschanged = loadVoices;
+    }
     return () => {
-      synth.removeEventListener('voiceschanged', loadVoices);
+      if (typeof synth.removeEventListener === 'function') {
+        synth.removeEventListener('voiceschanged', loadVoices);
+      } else {
+        synth.onvoiceschanged = null;
+      }
+      utterancesRef.current = [];
       synth.cancel();
     };
   }, []);
@@ -135,6 +152,7 @@ export function useSpeech() {
   const stop = useCallback(() => {
     if (!isSupported) return;
     sessionIdRef.current += 1;
+    utterancesRef.current = [];
     window.speechSynthesis.cancel();
     pulseRef.current = 0;
     setIsSpeaking(false);
@@ -146,11 +164,21 @@ export function useSpeech() {
     if (valid.length === 0) return;
 
     const synth = window.speechSynthesis;
-    synth.cancel();
     sessionIdRef.current += 1;
     const activeSession = sessionIdRef.current;
+    utterancesRef.current = [];
+    synth.cancel();
 
     setIsSpeaking(true);
+
+    const finishSession = () => {
+      if (sessionIdRef.current !== activeSession) return;
+      utterancesRef.current = [];
+      pulseRef.current = 0;
+      setIsSpeaking(false);
+    };
+
+    const queue: SpeechSynthesisUtterance[] = [];
 
     valid.forEach((seg, idx) => {
       const utterance = new SpeechSynthesisUtterance(seg.text);
@@ -177,19 +205,29 @@ export function useSpeech() {
       };
 
       const isLast = idx === valid.length - 1;
-      const handleEnd = () => {
+      utterance.onend = () => {
         if (sessionIdRef.current !== activeSession) return;
         if (isLast) {
-          pulseRef.current = 0;
-          setIsSpeaking(false);
+          finishSession();
         }
       };
+      utterance.onerror = () => {
+        if (sessionIdRef.current !== activeSession) return;
+        // Abort remaining queued utterances so isSpeaking never gets stuck true.
+        sessionIdRef.current += 1;
+        utterancesRef.current = [];
+        synth.cancel();
+        pulseRef.current = 0;
+        setIsSpeaking(false);
+      };
 
-      utterance.onend = handleEnd;
-      utterance.onerror = handleEnd;
-
-      synth.speak(utterance);
+      queue.push(utterance);
     });
+
+    utterancesRef.current = queue;
+    for (const utterance of queue) {
+      synth.speak(utterance);
+    }
   }, []);
 
   /** Speak an English-only sentence. */
@@ -232,5 +270,8 @@ export function useSpeech() {
     [playSegments],
   );
 
-  return { isSupported, isSpeaking, pulseRef, unlock, speak, speakFeedback, speakTurn, stop };
+  return useMemo(
+    () => ({ isSupported, isSpeaking, pulseRef, unlock, speak, speakFeedback, speakTurn, stop }),
+    [isSpeaking, unlock, speak, speakFeedback, speakTurn, stop],
+  );
 }

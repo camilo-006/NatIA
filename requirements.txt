@@ -1,5 +1,5 @@
-fastapi
-google-genai
-python-multipart
-python-dotenv
-uvicorn
+fastapi>=0.115,<1.0
+google-genai>=1.0,<4.0
+pydantic>=2.10,<3.0
+python-dotenv>=1.0,<2.0
+python-multipart>=0.0.20,<1.0

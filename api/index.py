@@ -1,5 +1,6 @@
-from functools import lru_cache
+import asyncio
 import json
+import logging
 import mimetypes
 import os
 from typing import Literal, Optional
@@ -14,6 +15,8 @@ from pydantic import BaseModel, Field
 load_dotenv(".env.local")
 load_dotenv()
 
+logger = logging.getLogger("natia.api")
+
 GEMINI_MODEL = "gemini-3.8-flash"
 MODELS_FALLBACK = [
     "gemini-3.8-flash",
@@ -22,6 +25,10 @@ MODELS_FALLBACK = [
 ]
 MAX_AUDIO_BYTES = 4 * 1024 * 1024  # 4 MB limit (Vercel payload safety margin)
 MAX_HISTORY_TURNS = 6
+MAX_HISTORY_CHARS = 12_000
+MAX_TURN_TEXT_CHARS = 1_500
+VERCEL_TOTAL_TIMEOUT_SECONDS = 9.0
+LOCAL_PER_MODEL_TIMEOUT_SECONDS = 20.0
 ALLOWED_LEVELS = {"A1", "A2", "B1", "B2", "C1"}
 
 SUPPORTED_AUDIO_MIME_TYPES = {
@@ -110,14 +117,16 @@ class HistoryTurn(BaseModel):
 app = FastAPI(title="NatIA API")
 
 
-@lru_cache(maxsize=4)
-def get_genai_client(api_key: str) -> genai.Client:
-    """Return a cached Gemini SDK client for the configured API key."""
-    return genai.Client(api_key=api_key)
-
-
 def raise_for_gemini_error(exc: Exception) -> None:
-    """Translate a final Gemini SDK exception into an accurate HTTPException."""
+    """Log the upstream Gemini error and raise a clean user-facing HTTPException."""
+    logger.error("Gemini request failed (%s): %s", type(exc).__name__, exc, exc_info=True)
+
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Gemini tardó demasiado en responder (HTTP 504). Intenta con un audio más corto.",
+        ) from exc
+
     if isinstance(exc, genai_errors.APIError):
         code = exc.code or 500
         msg = (exc.message or str(exc)).strip()
@@ -132,7 +141,7 @@ def raise_for_gemini_error(exc: Exception) -> None:
         if code == 404:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=f"El modelo de Gemini configurado no fue encontrado en la API (404): {msg}",
+                detail="El modelo de Gemini configurado no está disponible en la API (HTTP 404).",
             ) from exc
 
         if code == 429 or "resource_exhausted" in lower_msg or "quota" in lower_msg:
@@ -144,7 +153,7 @@ def raise_for_gemini_error(exc: Exception) -> None:
         if code == 400 or "invalid_argument" in lower_msg:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Gemini rechazó el audio o los parámetros enviados (400): {msg}",
+                detail="No pude procesar el audio enviado. Intenta grabar de nuevo.",
             ) from exc
 
         if code == 504 or "deadline_exceeded" in lower_msg or "timeout" in lower_msg:
@@ -163,7 +172,7 @@ def raise_for_gemini_error(exc: Exception) -> None:
 
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Error de Gemini API ({code}): {msg or 'Error inesperado del proveedor.'}",
+            detail=f"Error de comunicación con la API de Gemini (HTTP {code}). Inténtalo de nuevo.",
         ) from exc
 
     err_text = str(exc).lower()
@@ -175,7 +184,7 @@ def raise_for_gemini_error(exc: Exception) -> None:
 
     raise HTTPException(
         status_code=status.HTTP_502_BAD_GATEWAY,
-        detail=f"Error de red al comunicarse con Gemini ({type(exc).__name__}): {exc}",
+        detail="Error de red al comunicarse con Gemini. Inténtalo de nuevo en unos segundos.",
     ) from exc
 
 
@@ -229,7 +238,13 @@ def resolve_audio_mime_type(upload: UploadFile, audio_bytes: bytes) -> str:
 
 
 def parse_history(raw_history: str) -> list[HistoryTurn]:
-    """Parse and validate recent conversation history JSON (capped to last 6 turns)."""
+    """Parse, validate, and normalize recent conversation history JSON (capped to last 6 turns)."""
+    if len(raw_history) > MAX_HISTORY_CHARS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El campo 'history' supera el tamaño máximo permitido.",
+        )
+
     try:
         decoded = json.loads(raw_history)
     except json.JSONDecodeError as exc:
@@ -244,8 +259,8 @@ def parse_history(raw_history: str) -> list[HistoryTurn]:
             detail="El campo 'history' debe ser una lista JSON de turnos.",
         )
 
-    turns: list[HistoryTurn] = []
-    for item in decoded[-MAX_HISTORY_TURNS:]:
+    cleaned: list[HistoryTurn] = []
+    for item in decoded[-(MAX_HISTORY_TURNS * 2) :]:
         try:
             turn = HistoryTurn.model_validate(item)
         except Exception as exc:
@@ -253,10 +268,40 @@ def parse_history(raw_history: str) -> list[HistoryTurn]:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Cada turno del historial debe incluir 'role' ('user' o 'model') y 'text'.",
             ) from exc
-        if turn.text.strip():
-            turns.append(turn)
+        text = turn.text.strip()[:MAX_TURN_TEXT_CHARS]
+        if not text:
+            continue
+        if cleaned and cleaned[-1].role == turn.role:
+            merged = f"{cleaned[-1].text} {text}"[:MAX_TURN_TEXT_CHARS]
+            cleaned[-1] = HistoryTurn(role=turn.role, text=merged)
+        else:
+            cleaned.append(HistoryTurn(role=turn.role, text=text))
+
+    # Keep the most recent turns and ensure alternating user -> model sequence
+    # so appending the incoming user audio never produces consecutive same-role turns.
+    turns = cleaned[-MAX_HISTORY_TURNS:]
+    while turns and turns[0].role != "user":
+        turns.pop(0)
+    while turns and turns[-1].role != "model":
+        turns.pop()
 
     return turns
+
+
+def normalize_tutor_response(result: TutorResponse) -> TutorResponse:
+    """Ensure blank optional fields become None and has_error stays consistent."""
+    correction = (result.correction_es or "").strip() or None
+    pronunciation = (result.pronunciation_tip or "").strip() or None
+    has_error = bool(result.has_error or correction is not None)
+    if not has_error:
+        correction = None
+    return TutorResponse(
+        user_transcript=result.user_transcript.strip(),
+        reply_en=result.reply_en.strip(),
+        has_error=has_error,
+        correction_es=correction,
+        pronunciation_tip=pronunciation,
+    )
 
 
 @app.get("/api/health")
@@ -288,7 +333,7 @@ async def chat_with_tutor(
             detail=f"Nivel MCER inválido '{level}'. Valores permitidos: A1, A2, B1, B2, C1.",
         )
 
-    audio_bytes = await audio.read()
+    audio_bytes = await audio.read(MAX_AUDIO_BYTES + 1)
     if not audio_bytes:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -338,42 +383,74 @@ async def chat_with_tutor(
         temperature=0.6,
     )
 
-    client = get_genai_client(api_key)
     response = None
     last_error: Optional[Exception] = None
+    is_vercel = os.environ.get("VERCEL") == "1"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + VERCEL_TOTAL_TIMEOUT_SECONDS if is_vercel else None
 
-    for model_name in MODELS_FALLBACK:
-        try:
-            response = await client.aio.models.generate_content(
-                model=model_name,
-                contents=contents,
-                config=config,
-            )
-            break
-        except genai_errors.APIError as exc:
-            last_error = exc
-            err_text = (exc.message or str(exc)).lower()
-            is_retryable_on_fallback = (
-                exc.code in {400, 404, 429, 500, 502, 503, 504}
-                or "503" in err_text
-                or "429" in err_text
-                or "high demand" in err_text
-                or "overloaded" in err_text
-                or "unavailable" in err_text
-                or "resource_exhausted" in err_text
-            )
-            if is_retryable_on_fallback:
+    async with genai.Client(api_key=api_key).aio as aclient:
+        for model_name in MODELS_FALLBACK:
+            if deadline is not None:
+                remaining = deadline - loop.time()
+                if remaining <= 0.5:
+                    last_error = last_error or asyncio.TimeoutError(
+                        "Vercel execution budget exhausted before next fallback model"
+                    )
+                    break
+                attempt_timeout = min(remaining, VERCEL_TOTAL_TIMEOUT_SECONDS)
+            else:
+                attempt_timeout = LOCAL_PER_MODEL_TIMEOUT_SECONDS
+
+            try:
+                response = await asyncio.wait_for(
+                    aclient.models.generate_content(
+                        model=model_name,
+                        contents=contents,
+                        config=config,
+                    ),
+                    timeout=attempt_timeout,
+                )
+                logger.info("Gemini response succeeded with model=%s", model_name)
+                break
+            except asyncio.TimeoutError as exc:
+                last_error = exc
+                logger.warning("Gemini model=%s timed out after %.1fs", model_name, attempt_timeout)
                 continue
-            raise_for_gemini_error(exc)
-        except Exception as exc:
-            last_error = exc
-            err_text = str(exc).lower()
-            if any(
-                token in err_text
-                for token in ("503", "429", "high demand", "overloaded", "unavailable", "timeout")
-            ):
-                continue
-            raise_for_gemini_error(exc)
+            except genai_errors.APIError as exc:
+                last_error = exc
+                err_text = (exc.message or str(exc)).lower()
+                is_retryable_on_fallback = (
+                    exc.code in {404, 429, 500, 502, 503, 504}
+                    or "503" in err_text
+                    or "429" in err_text
+                    or "high demand" in err_text
+                    or "overloaded" in err_text
+                    or "unavailable" in err_text
+                    or "resource_exhausted" in err_text
+                )
+                if is_retryable_on_fallback:
+                    logger.warning(
+                        "Gemini model=%s failed with retryable error (code=%s); trying fallback",
+                        model_name,
+                        exc.code,
+                    )
+                    continue
+                raise_for_gemini_error(exc)
+            except Exception as exc:
+                last_error = exc
+                err_text = str(exc).lower()
+                if any(
+                    token in err_text
+                    for token in ("503", "429", "high demand", "overloaded", "unavailable", "timeout")
+                ):
+                    logger.warning(
+                        "Gemini model=%s failed with transient %s; trying fallback",
+                        model_name,
+                        type(exc).__name__,
+                    )
+                    continue
+                raise_for_gemini_error(exc)
 
     if response is None:
         if last_error is not None:
@@ -384,12 +461,13 @@ async def chat_with_tutor(
         )
 
     if isinstance(response.parsed, TutorResponse):
-        return response.parsed
+        return normalize_tutor_response(response.parsed)
 
     if response.text:
         try:
-            return TutorResponse.model_validate_json(response.text)
+            return normalize_tutor_response(TutorResponse.model_validate_json(response.text))
         except Exception as exc:
+            logger.error("Failed to parse Gemini JSON response: %s", exc, exc_info=True)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Gemini devolvió una respuesta con formato inesperado.",

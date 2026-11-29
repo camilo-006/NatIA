@@ -1,12 +1,12 @@
-import { useEffect, useRef, type MutableRefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import type { OrbState } from '../types/chat';
 
 interface NatiaOrbProps {
   state: OrbState;
   /** Live microphone level, 0..1 (read every frame). */
-  audioLevelRef: MutableRefObject<number>;
+  audioLevelRef: RefObject<number>;
   /** Word-boundary pulse while speaking, 0..1 (read every frame). */
-  speechPulseRef: MutableRefObject<number>;
+  speechPulseRef: RefObject<number>;
   onClick: () => void;
   disabled?: boolean;
   ariaLabel: string;
@@ -16,12 +16,33 @@ const SIZE = 300;
 const RING_COUNT = 5;
 const POINTS = 120;
 
-const PALETTE: Record<OrbState, [string, string]> = {
-  idle: ['#6366F1', '#3B82F6'],
-  listening: ['#06B6D4', '#14B8A6'],
-  thinking: ['#6366F1', '#3B82F6'],
-  speaking: ['#6366F1', '#06B6D4'],
+type Rgb = readonly [number, number, number];
+
+const PALETTE: Record<OrbState, readonly [Rgb, Rgb]> = {
+  idle: [
+    [99, 102, 241], // #6366F1
+    [59, 130, 246], // #3B82F6
+  ],
+  listening: [
+    [6, 182, 212], // #06B6D4
+    [20, 184, 166], // #14B8A6
+  ],
+  thinking: [
+    [99, 102, 241], // #6366F1
+    [59, 130, 246], // #3B82F6
+  ],
+  speaking: [
+    [99, 102, 241], // #6366F1
+    [6, 182, 212], // #06B6D4
+  ],
 };
+
+function rgbCss(c: readonly [number, number, number], alpha = 1): string {
+  const r = Math.round(c[0]);
+  const g = Math.round(c[1]);
+  const b = Math.round(c[2]);
+  return alpha >= 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
 
 export function NatiaOrb({
   state,
@@ -53,10 +74,16 @@ export function NatiaOrb({
     const center = SIZE / 2;
     let raf = 0;
     let smoothedEnergy = 0;
-    let colorMix = 0; // 0 = idle palette, 1 = listening palette
+    const cur1: [number, number, number] = [...PALETTE[stateRef.current][0]];
+    const cur2: [number, number, number] = [...PALETTE[stateRef.current][1]];
     const start = performance.now();
 
     const draw = (now: number) => {
+      if (document.hidden) {
+        raf = 0;
+        return;
+      }
+
       const t = ((now - start) / 1000) * (reduceMotion ? 0.3 : 1);
       const current = stateRef.current;
 
@@ -75,23 +102,26 @@ export function NatiaOrb({
         targetEnergy = 0.08;
       }
       smoothedEnergy += (targetEnergy - smoothedEnergy) * 0.12;
-      colorMix += ((current === 'listening' ? 1 : 0) - colorMix) * 0.1;
 
-      const [a1, b1] = PALETTE.idle;
-      const [a2, b2] = PALETTE[current];
-      const useTarget = current === 'listening' ? colorMix > 0.5 : true;
-      const c1 = useTarget ? a2 : a1;
-      const c2 = useTarget ? b2 : b1;
+      const [target1, target2] = PALETTE[current];
+      for (let k = 0; k < 3; k += 1) {
+        cur1[k] += (target1[k] - cur1[k]) * 0.1;
+        cur2[k] += (target2[k] - cur2[k]) * 0.1;
+      }
+
+      const c1 = rgbCss(cur1);
+      const c2 = rgbCss(cur2);
 
       ctx.clearRect(0, 0, SIZE, SIZE);
 
-      const baseRadius = 62 + breathe * 3 + smoothedEnergy * 10;
+      const baseRadius = 62 + breathe * (reduceMotion ? 1 : 3) + smoothedEnergy * 10;
 
-      // Ambient glow.
+      // Ambient glow (replaces costly per-frame shadowBlur on mobile GPUs).
       const glow = ctx.createRadialGradient(center, center, baseRadius * 0.5, center, center, SIZE / 2);
-      glow.addColorStop(0, `${c1}55`);
-      glow.addColorStop(1, `${c1}00`);
-      ctx.globalAlpha = 0.5 + smoothedEnergy * 0.5;
+      glow.addColorStop(0, rgbCss(cur1, 0.38 + smoothedEnergy * 0.18));
+      glow.addColorStop(0.55, rgbCss(cur1, 0.14 + smoothedEnergy * 0.1));
+      glow.addColorStop(1, rgbCss(cur1, 0));
+      ctx.globalAlpha = 0.6 + smoothedEnergy * 0.4;
       ctx.fillStyle = glow;
       ctx.fillRect(0, 0, SIZE, SIZE);
 
@@ -105,8 +135,11 @@ export function NatiaOrb({
         const spread = current === 'thinking' ? 14 + 6 * Math.sin(t * 9 - i) : 17;
         const radius = baseRadius + ring * spread * (0.6 + smoothedEnergy * 0.6);
         const lobes = current === 'speaking' ? 3 + (i % 3) : 4 + (i % 2);
-        const amp =
-          current === 'idle' && !reduceMotion
+        const amp = reduceMotion
+          ? current === 'idle'
+            ? 0.25
+            : (1 + ring * 0.5) * (0.2 + smoothedEnergy * 0.8)
+          : current === 'idle'
             ? 0.6 + breathe * 0.6
             : (2 + ring * 1.6) * (0.4 + smoothedEnergy * 2.2);
         const speed = current === 'speaking' ? 2.2 : current === 'thinking' ? 3.5 : 1.2;
@@ -131,6 +164,17 @@ export function NatiaOrb({
         ctx.stroke();
       }
 
+      // Soft outer halo around core sphere.
+      const haloRadius = baseRadius + 16 + smoothedEnergy * 18;
+      const halo = ctx.createRadialGradient(center, center, baseRadius * 0.85, center, center, haloRadius);
+      halo.addColorStop(0, rgbCss(cur1, 0.45));
+      halo.addColorStop(1, rgbCss(cur1, 0));
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(center, center, haloRadius, 0, Math.PI * 2);
+      ctx.fill();
+
       // Core sphere.
       const core = ctx.createRadialGradient(
         center - baseRadius * 0.3,
@@ -140,23 +184,29 @@ export function NatiaOrb({
         center,
         baseRadius,
       );
-      core.addColorStop(0, '#ffffffcc');
+      core.addColorStop(0, 'rgba(255, 255, 255, 0.8)');
       core.addColorStop(0.25, c2);
       core.addColorStop(1, c1);
-      ctx.globalAlpha = 1;
       ctx.beginPath();
       ctx.arc(center, center, baseRadius, 0, Math.PI * 2);
       ctx.fillStyle = core;
-      ctx.shadowColor = c1;
-      ctx.shadowBlur = 24 + smoothedEnergy * 30;
       ctx.fill();
-      ctx.shadowBlur = 0;
 
       raf = requestAnimationFrame(draw);
     };
 
+    const handleVisibilityChange = () => {
+      if (!document.hidden && raf === 0) {
+        raf = requestAnimationFrame(draw);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (raf !== 0) cancelAnimationFrame(raf);
+    };
   }, [audioLevelRef, speechPulseRef]);
 
   return (

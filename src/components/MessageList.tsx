@@ -6,6 +6,7 @@ interface MessageListProps {
   onReplay: (text: string) => void;
   onReplayFeedback: (correctionEs?: string | null, pronunciationTip?: string | null) => void;
   canSpeak: boolean;
+  disableReplay?: boolean;
 }
 
 function SpeakerIcon() {
@@ -18,7 +19,13 @@ function SpeakerIcon() {
   );
 }
 
-export function MessageList({ turns, onReplay, onReplayFeedback, canSpeak }: MessageListProps) {
+export function MessageList({
+  turns,
+  onReplay,
+  onReplayFeedback,
+  canSpeak,
+  disableReplay = false,
+}: MessageListProps) {
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -52,9 +59,10 @@ export function MessageList({ turns, onReplay, onReplayFeedback, canSpeak }: Mes
               {canSpeak && (
                 <button
                   type="button"
+                  disabled={disableReplay}
                   onClick={() => onReplay(turn.reply_en)}
                   aria-label="Repetir respuesta en audio"
-                  className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-indigo-400/30 bg-indigo-500/10 text-indigo-300 transition hover:bg-indigo-500/25 active:scale-90"
+                  className="mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-indigo-400/30 bg-indigo-500/10 text-indigo-300 transition hover:bg-indigo-500/25 active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <SpeakerIcon />
                 </button>
@@ -81,10 +89,11 @@ export function MessageList({ turns, onReplay, onReplayFeedback, canSpeak }: Mes
                 {canSpeak && (
                   <button
                     type="button"
+                    disabled={disableReplay}
                     onClick={() => onReplayFeedback(turn.correction_es, turn.pronunciation_tip)}
                     aria-label="Escuchar corrección en español"
                     title="Escuchar corrección"
-                    className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-amber-400/30 bg-amber-500/10 text-amber-300 transition hover:bg-amber-500/25 active:scale-90"
+                    className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-amber-400/30 bg-amber-500/10 text-amber-300 transition hover:bg-amber-500/25 active:scale-90 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <SpeakerIcon />
                   </button>
