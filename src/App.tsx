@@ -174,6 +174,11 @@ export function App() {
     setIsLoading(false);
   }, [cancelRecording, clearRecorderError, stopSpeech]);
 
+  const dismissError = useCallback(() => {
+    setApiError(null);
+    clearRecorderError();
+  }, [clearRecorderError]);
+
   const errorMessage = recorderError ?? apiError;
 
   const orbAriaLabel = useMemo(() => {
@@ -241,7 +246,16 @@ export function App() {
             className="natia-fade-in mx-4 mt-3 flex items-start gap-2 rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-3 py-2 text-xs text-amber-100"
           >
             <span aria-hidden="true">⚠️</span>
-            <span>{errorMessage}</span>
+            <span className="flex-1">{errorMessage}</span>
+            <button
+              type="button"
+              onClick={dismissError}
+              aria-label="Cerrar alerta"
+              title="Cerrar alerta"
+              className="-mr-1 -mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-amber-200/70 transition hover:bg-amber-400/20 hover:text-amber-100"
+            >
+              ×
+            </button>
           </div>
         )}
       </section>

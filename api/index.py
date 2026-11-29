@@ -17,18 +17,23 @@ load_dotenv()
 
 logger = logging.getLogger("natia.api")
 
-GEMINI_MODEL = "gemini-3.8-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 MODELS_FALLBACK = [
-    "gemini-3.8-flash",
-    "gemini-3.1-flash-lite",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
 ]
+MODEL_THINKING_LEVELS: dict[str, types.ThinkingLevel] = {
+    "gemini-3.5-flash-lite": types.ThinkingLevel.MINIMAL,
+    "gemini-3.5-flash": types.ThinkingLevel.MINIMAL,
+}
 MAX_AUDIO_BYTES = 4 * 1024 * 1024  # 4 MB limit (Vercel payload safety margin)
 MAX_HISTORY_TURNS = 6
 MAX_HISTORY_CHARS = 12_000
 MAX_TURN_TEXT_CHARS = 1_500
 VERCEL_TOTAL_TIMEOUT_SECONDS = 9.0
-LOCAL_PER_MODEL_TIMEOUT_SECONDS = 20.0
+VERCEL_PRIMARY_TIMEOUT_SECONDS = 5.0
+LOCAL_PER_MODEL_TIMEOUT_SECONDS = 12.0
 ALLOWED_LEVELS = {"A1", "A2", "B1", "B2", "C1"}
 
 SUPPORTED_AUDIO_MIME_TYPES = {
@@ -124,7 +129,7 @@ def raise_for_gemini_error(exc: Exception) -> None:
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="Gemini tardó demasiado en responder (HTTP 504). Intenta con un audio más corto.",
+            detail="NatIA tardó demasiado en responder (HTTP 504). Inténtalo de nuevo en unos segundos.",
         ) from exc
 
     if isinstance(exc, genai_errors.APIError):
@@ -159,7 +164,7 @@ def raise_for_gemini_error(exc: Exception) -> None:
         if code == 504 or "deadline_exceeded" in lower_msg or "timeout" in lower_msg:
             raise HTTPException(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                detail="Gemini tardó demasiado en responder (HTTP 504). Intenta con un audio más corto.",
+                detail="NatIA tardó demasiado en responder (HTTP 504). Inténtalo de nuevo en unos segundos.",
             ) from exc
 
         if code in {500, 502, 503} or any(
@@ -179,7 +184,7 @@ def raise_for_gemini_error(exc: Exception) -> None:
     if "timeout" in err_text or "timed out" in err_text:
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="Tiempo de espera agotado al conectar con Gemini (HTTP 504). Intenta con un audio más corto.",
+            detail="Tiempo de espera agotado al conectar con Gemini (HTTP 504). Inténtalo de nuevo en unos segundos.",
         ) from exc
 
     raise HTTPException(
@@ -376,12 +381,6 @@ async def chat_with_tutor(
     )
 
     system_instruction = SYSTEM_PROMPT_TEMPLATE.format(level=normalized_level)
-    config = types.GenerateContentConfig(
-        system_instruction=system_instruction,
-        response_mime_type="application/json",
-        response_schema=TutorResponse,
-        temperature=0.6,
-    )
 
     response = None
     last_error: Optional[Exception] = None
@@ -390,7 +389,8 @@ async def chat_with_tutor(
     deadline = loop.time() + VERCEL_TOTAL_TIMEOUT_SECONDS if is_vercel else None
 
     async with genai.Client(api_key=api_key).aio as aclient:
-        for model_name in MODELS_FALLBACK:
+        for idx, model_name in enumerate(MODELS_FALLBACK):
+            has_next = idx < len(MODELS_FALLBACK) - 1
             if deadline is not None:
                 remaining = deadline - loop.time()
                 if remaining <= 0.5:
@@ -398,16 +398,33 @@ async def chat_with_tutor(
                         "Vercel execution budget exhausted before next fallback model"
                     )
                     break
-                attempt_timeout = min(remaining, VERCEL_TOTAL_TIMEOUT_SECONDS)
+                attempt_timeout = (
+                    min(remaining, VERCEL_PRIMARY_TIMEOUT_SECONDS)
+                    if has_next and remaining > VERCEL_PRIMARY_TIMEOUT_SECONDS
+                    else remaining
+                )
             else:
                 attempt_timeout = LOCAL_PER_MODEL_TIMEOUT_SECONDS
+
+            thinking_level = MODEL_THINKING_LEVELS.get(model_name)
+            model_config = types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                response_mime_type="application/json",
+                response_schema=TutorResponse,
+                temperature=0.6,
+                thinking_config=(
+                    types.ThinkingConfig(thinking_level=thinking_level)
+                    if thinking_level is not None
+                    else None
+                ),
+            )
 
             try:
                 response = await asyncio.wait_for(
                     aclient.models.generate_content(
                         model=model_name,
                         contents=contents,
-                        config=config,
+                        config=model_config,
                     ),
                     timeout=attempt_timeout,
                 )

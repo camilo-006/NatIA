@@ -32,7 +32,7 @@ function messageForStatus(status: number, serverDetail?: string): string {
     case 503:
       return 'Los servidores de Gemini están saturados en este momento (HTTP 503). Intenta en unos segundos.';
     case 504:
-      return 'La respuesta tardó demasiado (timeout en el servidor). Intenta con un audio más corto.';
+      return 'NatIA tardó demasiado en responder (HTTP 504). Inténtalo de nuevo en unos segundos.';
     default:
       return `NatIA tuvo un problema al responder (HTTP ${status}). Inténtalo de nuevo en un momento.`;
   }
@@ -44,6 +44,8 @@ export function extensionForMime(mimeType: string): string {
   if (mimeType.includes('wav')) return 'wav';
   return 'webm';
 }
+
+const REQUEST_TIMEOUT_MS = 25_000;
 
 export async function sendChat(
   audio: Blob,
@@ -61,15 +63,40 @@ export async function sendChat(
   form.append('level', level);
   form.append('history', JSON.stringify(history.slice(-6)));
 
+  const controller = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => controller.abort();
+
+  if (signal) {
+    if (signal.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
+    signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  const timeoutId = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+
   let response: Response;
   try {
-    response = await fetch('/api/chat', { method: 'POST', body: form, signal });
+    response = await fetch('/api/chat', { method: 'POST', body: form, signal: controller.signal });
   } catch (error) {
+    if (timedOut) {
+      throw new ApiError(
+        'NatIA tardó demasiado en responder. Revisa tu conexión e inténtalo de nuevo.',
+        504,
+      );
+    }
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new ApiError(
       'No hay conexión con el servidor. Revisa tu internet e inténtalo otra vez.',
       0,
     );
+  } finally {
+    window.clearTimeout(timeoutId);
+    signal?.removeEventListener('abort', onCallerAbort);
   }
 
   if (!response.ok) {
