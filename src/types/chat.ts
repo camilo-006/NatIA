@@ -22,7 +22,7 @@ export const SCENARIOS: readonly ScenarioMeta[] = [
   },
   {
     id: 'tech_interview',
-    label: 'Entrevista Tech',
+    label: 'Entrevista tech',
     shortLabel: 'Entrevista',
     subtitle: 'Simulación con reclutador técnico para roles de desarrollo.',
     promptHint: 'Preséntate en inglés o pide tu primera pregunta técnica.',
@@ -38,7 +38,7 @@ export const SCENARIOS: readonly ScenarioMeta[] = [
 
 export const SCENARIO_LABEL: Record<Scenario, string> = {
   free: 'Charla libre',
-  tech_interview: 'Entrevista Tech',
+  tech_interview: 'Entrevista tech',
   travel: 'Viajes',
 };
 

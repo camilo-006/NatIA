@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AlertIcon,
-  BookmarkIcon,
-  CloseIcon,
-  TrashIcon,
-} from './components/Icons';
+import { CloseIcon, TrashIcon } from './components/Icons';
 import { LevelSelector } from './components/LevelSelector';
 import { MessageList } from './components/MessageList';
 import { NatiaOrb } from './components/NatiaOrb';
@@ -28,10 +23,10 @@ import {
 } from './types/chat';
 
 const STATE_LABEL: Record<OrbState, string> = {
-  idle: 'Toca el orbe para hablar',
+  idle: 'Toca para hablar',
   listening: 'Escuchando',
-  thinking: 'Procesando respuesta…',
-  speaking: 'Reproduciendo · Toca para detener',
+  thinking: 'Pensando…',
+  speaking: 'Hablando · Toca para detener',
 };
 
 function formatTime(seconds: number): string {
@@ -266,53 +261,31 @@ export function App() {
     return 'Empezar a grabar';
   }, [orbState]);
 
-  const statusDotClass =
-    orbState === 'listening'
-      ? 'bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.8)]'
-      : orbState === 'thinking'
-        ? 'bg-indigo-400 animate-pulse'
-        : orbState === 'speaking'
-          ? 'bg-teal-400'
-          : 'bg-slate-600';
-
   const hasConversation = turns.length > 0;
 
   return (
-    <div className="relative mx-auto flex h-dvh max-w-2xl flex-col overflow-hidden bg-[#090D16] text-slate-100 sm:border-x sm:border-white/[0.06]">
-      {/* Subtle architectural top light */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-[radial-gradient(ellipse_at_top,rgba(99,102,241,0.12),transparent_70%)]"
-      />
+    <div className="mx-auto flex h-dvh max-w-2xl flex-col overflow-hidden bg-[#0A0A0A] text-[#FAFAFA] sm:border-x sm:border-white/[0.08]">
+      {/* Single-line minimal header + underlined scenario tabs */}
+      <header className="shrink-0 bg-[#0A0A0A] px-5 pt-[max(env(safe-area-inset-top),1rem)]">
+        <div className="flex items-center justify-between gap-3 pb-3.5">
+          <h1 className="text-[16px] font-semibold tracking-[-0.02em] text-[#FAFAFA]">NatIA</h1>
 
-      {/* Top Chrome: Brand + Review Notes + Clear */}
-      <header className="relative z-10 border-b border-white/[0.06] bg-[#090D16]/90 px-4 pb-3 pt-[max(env(safe-area-inset-top),0.875rem)] backdrop-blur-md">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className={`h-2 w-2 rounded-full transition-colors ${statusDotClass}`} aria-hidden="true" />
-            <h1 className="text-[17px] font-semibold tracking-tight text-slate-50">NatIA</h1>
-            <span className="hidden rounded-md border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-400 sm:inline-block">
-              Voice Tutor
-            </span>
-          </div>
+          <div className="flex items-center gap-3">
+            <LevelSelector
+              value={level}
+              onChange={setLevel}
+              disabled={isRecording || isLoading}
+            />
 
-          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => setIsReviewOpen(true)}
-              aria-label={`Abrir notas de repaso (${notes.length})`}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#101728] px-2.5 text-xs font-medium text-slate-200 transition hover:border-amber-400/30 hover:bg-[#151F35] active:scale-[0.98]"
+              aria-label={`Abrir notas (${notes.length})`}
+              className="text-xs font-medium text-[#A1A1AA] transition-colors hover:text-[#FAFAFA]"
             >
-              <BookmarkIcon className="h-3.5 w-3.5 text-amber-300" />
-              <span>Notas</span>
-              <span
-                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none ${
-                  notes.length > 0
-                    ? 'bg-amber-500/20 text-amber-200'
-                    : 'bg-white/[0.05] text-slate-400'
-                }`}
-              >
-                {notes.length}
+              Notas{' '}
+              <span className={notes.length > 0 ? 'text-[#F5F5F4]' : 'text-[#71717A]'}>
+                ({notes.length})
               </span>
             </button>
 
@@ -320,55 +293,37 @@ export function App() {
               type="button"
               onClick={clearSession}
               disabled={turns.length === 0 && !errorMessage && !isLoading && !isRecording}
-              aria-label="Reiniciar conversación"
-              title="Reiniciar conversación"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[#101728] text-slate-400 transition hover:border-white/15 hover:text-slate-100 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
+              aria-label="Reiniciar sesión"
+              title="Reiniciar sesión"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-[#71717A] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA] disabled:cursor-not-allowed disabled:opacity-30"
             >
-              <TrashIcon className="h-3.5 w-3.5" />
+              <TrashIcon className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {/* Scenario Pills */}
-        <div className="mt-3">
-          <ScenarioSelector
-            value={scenario}
-            onChange={handleScenarioChange}
-            disabled={isRecording || isLoading}
-          />
-        </div>
-
-        {/* CEFR Level Strip */}
-        <div className="mt-2.5 flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium text-slate-400">Nivel MCER</span>
-          <LevelSelector value={level} onChange={setLevel} disabled={isRecording || isLoading} />
-        </div>
+        <ScenarioSelector
+          value={scenario}
+          onChange={handleScenarioChange}
+          disabled={isRecording || isLoading}
+        />
       </header>
 
-      {/* Main Conversation Workspace */}
-      <main className="natia-scroll relative z-10 min-h-0 flex-1 overflow-y-auto px-4 py-4">
+      {/* Main editorial conversation space */}
+      <main className="natia-scroll min-h-0 flex-1 overflow-y-auto px-5 py-6">
         {!hasConversation ? (
-          <div className="flex h-full flex-col items-center justify-center py-4">
-            <div className="natia-fade-in w-full max-w-md rounded-2xl border border-white/[0.07] bg-[#0D1320]/90 p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300/90">
-                  {activeScenarioMeta.label}
-                </span>
-                <span className="rounded-md border border-indigo-400/25 bg-indigo-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-200">
-                  MCER {level}
-                </span>
-              </div>
-              <p className="mt-2 text-sm font-medium text-slate-100">
+          <div className="flex h-full flex-col justify-center">
+            <div className="natia-fade-in max-w-md space-y-3">
+              <p className="text-xs text-[#71717A]">Nivel {level}</p>
+              <h2 className="font-editorial text-[32px] leading-[1.2] tracking-[-0.01em] text-[#FAFAFA] sm:text-[36px]">
+                {activeScenarioMeta.label}
+              </h2>
+              <p className="text-[14px] leading-relaxed text-[#A1A1AA]">
                 {activeScenarioMeta.subtitle}
               </p>
-              <p className="mt-2 text-xs leading-relaxed text-slate-400">
+              <p className="pt-1 text-[13px] leading-relaxed text-[#71717A]">
                 {activeScenarioMeta.promptHint}
               </p>
-              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-3 text-[11px] text-slate-400">
-                <span className="rounded-md bg-white/[0.03] px-2 py-1">Traducción bajo demanda</span>
-                <span className="rounded-md bg-white/[0.03] px-2 py-1">Vocabulario clave</span>
-                <span className="rounded-md bg-white/[0.03] px-2 py-1">Repaso automático</span>
-              </div>
             </div>
           </div>
         ) : (
@@ -382,28 +337,27 @@ export function App() {
         )}
       </main>
 
-      {/* Docked Voice Stage (Thumb-friendly bottom control) */}
-      <footer className="relative z-10 shrink-0 border-t border-white/[0.06] bg-[#090D16]/95 px-4 pt-2 pb-[max(env(safe-area-inset-bottom),0.875rem)] backdrop-blur-md">
+      {/* Minimal acoustic control bar */}
+      <footer className="shrink-0 border-t border-white/[0.08] bg-[#0A0A0A] px-5 pt-4 pb-[max(env(safe-area-inset-bottom),1.125rem)]">
         {errorMessage && (
           <div
             role="alert"
-            className="natia-fade-in mb-2.5 flex items-start gap-2.5 rounded-xl border border-amber-500/25 bg-amber-500/[0.08] px-3 py-2 text-xs text-amber-100"
+            className="natia-fade-in mb-4 flex items-start justify-between gap-3 border-l-2 border-[#D97706] bg-[#121212] px-3.5 py-2.5 text-xs leading-relaxed text-[#E5E5E5]"
           >
-            <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
-            <span className="flex-1 leading-relaxed">{errorMessage}</span>
+            <span className="flex-1">{errorMessage}</span>
             <button
               type="button"
               onClick={dismissError}
               aria-label="Cerrar alerta"
               title="Cerrar alerta"
-              className="-mr-1 -mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-amber-200/70 transition hover:bg-amber-400/20 hover:text-amber-50"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#71717A] transition-colors hover:text-[#FAFAFA]"
             >
               <CloseIcon className="h-3.5 w-3.5" />
             </button>
           </div>
         )}
 
-        <div className="flex flex-col items-center">
+        <div className="flex flex-col items-center gap-2.5">
           <NatiaOrb
             state={orbState}
             audioLevelRef={audioLevelRef}
@@ -413,29 +367,23 @@ export function App() {
             compact={hasConversation}
             ariaLabel={orbAriaLabel}
           />
-          <div className="-mt-2 flex items-center gap-2">
-            <p
-              aria-live="polite"
-              className={`text-xs font-medium tracking-wide transition-colors ${
-                orbState === 'listening'
-                  ? 'text-cyan-300'
-                  : orbState === 'thinking'
-                    ? 'text-indigo-300'
-                    : 'text-slate-400'
-              }`}
-            >
-              {STATE_LABEL[orbState]}
-            </p>
+          <p
+            aria-live="polite"
+            className={`text-xs transition-colors ${
+              orbState === 'listening' ? 'text-[#F5F5F4]' : 'text-[#71717A]'
+            }`}
+          >
+            {STATE_LABEL[orbState]}
             {orbState === 'listening' && (
-              <span className="rounded-md border border-cyan-400/25 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-cyan-200">
+              <span className="ml-2 tabular-nums text-[#A1A1AA]">
                 {formatTime(elapsed)} / {formatTime(MAX_RECORDING_SECONDS)}
               </span>
             )}
-          </div>
+          </p>
         </div>
       </footer>
 
-      {/* Persistent Review Notes Drawer */}
+      {/* Review notes drawer */}
       <ReviewDrawer
         open={isReviewOpen}
         notes={notes}

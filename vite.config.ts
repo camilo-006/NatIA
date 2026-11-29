@@ -18,8 +18,8 @@ export default defineConfig({
         name: 'NatIA',
         short_name: 'NatIA',
         description: 'Tutor nativo de conversación en inglés con IA',
-        theme_color: '#090D16',
-        background_color: '#090D16',
+        theme_color: '#0A0A0A',
+        background_color: '#0A0A0A',
         display: 'standalone',
         start_url: '/',
         icons: [

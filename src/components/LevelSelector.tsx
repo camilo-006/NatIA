@@ -8,31 +8,26 @@ interface LevelSelectorProps {
 
 export function LevelSelector({ value, onChange, disabled = false }: LevelSelectorProps) {
   return (
-    <div
-      role="radiogroup"
-      aria-label="Nivel de inglés"
-      className="inline-flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#0D1320] p-0.5"
-    >
-      {LEVELS.map((level) => {
-        const active = level === value;
-        return (
-          <button
-            key={level}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            disabled={disabled}
-            onClick={() => onChange(level)}
-            className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold tracking-tight transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
-              active
-                ? 'bg-indigo-500/25 text-indigo-100 ring-1 ring-inset ring-indigo-400/40'
-                : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
-            }`}
-          >
+    <div className="relative inline-flex items-center">
+      <select
+        aria-label="Nivel de inglés"
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value as Level)}
+        className="h-7 cursor-pointer appearance-none rounded-md border border-white/[0.08] bg-[#121212] pl-2.5 pr-6 text-xs font-medium text-[#F5F5F4] outline-none transition hover:border-white/20 focus-visible:border-[#15803D] disabled:cursor-not-allowed disabled:opacity-45"
+      >
+        {LEVELS.map((level) => (
+          <option key={level} value={level} className="bg-[#121212] text-[#FAFAFA]">
             {level}
-          </button>
-        );
-      })}
+          </option>
+        ))}
+      </select>
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute right-2 text-[9px] text-[#71717A]"
+      >
+        ▾
+      </span>
     </div>
   );
 }

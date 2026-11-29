@@ -4,34 +4,33 @@
 
 :root {
   color-scheme: dark;
-  font-family:
-    'Inter',
-    -apple-system,
-    BlinkMacSystemFont,
-    'SF Pro Text',
-    'Segoe UI',
-    Roboto,
-    sans-serif;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+  --font-serif: 'Instrument Serif', Georgia, 'Times New Roman', serif;
+  font-family: var(--font-sans);
 }
 
 html,
 body,
 #root {
   height: 100%;
-  background-color: #090d16;
+  background-color: #0a0a0a;
+  color: #fafafa;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
-  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
 }
 
-/* Subtle custom scrollbar for desktop browsers */
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+/* Minimal monochrome scrollbar */
 .natia-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.2) transparent;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
 }
 
 .natia-scroll::-webkit-scrollbar {
-  width: 5px;
+  width: 4px;
 }
 
 .natia-scroll::-webkit-scrollbar-track {
@@ -39,14 +38,14 @@ body,
 }
 
 .natia-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(148, 163, 184, 0.2);
+  background-color: rgba(255, 255, 255, 0.14);
   border-radius: 9999px;
 }
 
 @keyframes natia-fade-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
@@ -57,7 +56,7 @@ body,
 @keyframes natia-sheet-in {
   from {
     opacity: 0;
-    transform: translateY(16px);
+    transform: translateY(14px);
   }
   to {
     opacity: 1;
@@ -66,11 +65,11 @@ body,
 }
 
 .natia-fade-in {
-  animation: natia-fade-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: natia-fade-in 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .natia-sheet-in {
-  animation: natia-sheet-in 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: natia-sheet-in 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
