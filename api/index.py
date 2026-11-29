@@ -35,6 +35,22 @@ VERCEL_TOTAL_TIMEOUT_SECONDS = 9.0
 VERCEL_PRIMARY_TIMEOUT_SECONDS = 5.0
 LOCAL_PER_MODEL_TIMEOUT_SECONDS = 12.0
 ALLOWED_LEVELS = {"A1", "A2", "B1", "B2", "C1"}
+ALLOWED_SCENARIOS = {"free", "tech_interview", "travel"}
+
+SCENARIO_PROMPTS: dict[str, tuple[str, str]] = {
+    "free": (
+        "Free Conversation",
+        "Act as a warm, curious friend having a casual, natural conversation about everyday life, hobbies, plans, food, movies, or personal interests.",
+    ),
+    "tech_interview": (
+        "Software Developer Technical Interview",
+        "Act as a friendly yet realistic technical recruiter / engineering interviewer conducting a job interview for a software developer role. Ask short, concrete interview questions (about projects, stack, debugging, teamwork, APIs, or architecture scaled to the student's CEFR level) and react naturally to their answers.",
+    ),
+    "travel": (
+        "Real-World Travel Practice",
+        "Act as a helpful local, airline agent, hotel receptionist, or waiter in realistic travel situations (airport check-in, hotel, ordering food, asking for directions, or solving travel hiccups). Keep the roleplay natural and practical.",
+    ),
+}
 
 SUPPORTED_AUDIO_MIME_TYPES = {
     "audio/webm",
@@ -70,7 +86,7 @@ EXTENSION_MIME_FALLBACK = {
     ".flac": "audio/flac",
 }
 
-SYSTEM_PROMPT_TEMPLATE = """You are NatIA, a warm, curious, and natural native English conversation partner and tutor helping a Spanish-speaking student practice speaking.
+SYSTEM_PROMPT_TEMPLATE = """You are NatIA, a natural native English conversation tutor helping a Spanish-speaking student practice speaking.
 
 STUDENT LEVEL: {level} (CEFR standard).
 Adapt your English vocabulary, grammar complexity, and expressions strictly to this level:
@@ -78,19 +94,26 @@ Adapt your English vocabulary, grammar complexity, and expressions strictly to t
 - B1/B2: Use natural conversational English, common phrasal verbs, and moderate complexity.
 - C1: Use idiomatic expressions, nuanced vocabulary, and natural native phrasing.
 
+ACTIVE SCENARIO: {scenario_title}
+SCENARIO ROLE: {scenario_instruction}
+CONVERSATION STATE: {turn_context}
+
 RULES:
 1. Listen carefully to the user's audio (meaning, grammar, and pronunciation).
 2. Transcribe faithfully what the user actually said in `user_transcript` (do not silently fix their mistakes in the transcript).
-3. Be a genuine conversation partner in `reply_en`: react warmly to what the user shared, talk like a real friend, ask about their day, plans, or opinions, and keep the conversation flowing naturally in 1 to 2 short sentences in English ending with an engaging follow-up question.
+3. Respond naturally in `reply_en` staying strictly in character for the active scenario (1 to 2 short sentences in English, ending with an engaging follow-up question).
+   - If this is the first turn (empty history) or the user asks to change the topic, always propose an engaging opening question tailored to the active scenario and CEFR level.
 4. NEVER put grammar explanations, translations, or corrections inside `reply_en`. `reply_en` is ONLY for the natural English conversation.
-5. Set `has_error` to true whenever:
+5. Always fill `reply_es` with a natural, accurate Spanish translation of your `reply_en`.
+6. Fill `key_vocabulary` with up to 2 useful English words, phrasal verbs, or expressions that actually appear in `reply_en`, each formatted as `"expression: significado breve en español"` (for example, `"to deploy: desplegar en producción"`). Keep them genuinely helpful for the student's CEFR level.
+7. Set `has_error` to true whenever:
    - The user makes a clear grammatical, word-order, or vocabulary mistake, OR
    - The user explicitly asks in Spanish or English to be corrected, asks how to say something, or asks for feedback/help.
    (Do not nitpick minor pauses or filler words).
-6. When `has_error` is true, write `correction_es` ALWAYS in natural, encouraging Spanish (1 to 2 short sentences, spoken-friendly), and ALWAYS wrap any English words or example phrases in double quotes `"..."` so the bilingual voice synthesizer pronounces those quoted segments in native English.
+8. When `has_error` is true, write `correction_es` ALWAYS in natural, encouraging Spanish (1 to 2 short sentences, spoken-friendly), and ALWAYS wrap any English words or example phrases in double quotes `"..."` so the bilingual voice synthesizer pronounces those quoted segments in native English.
    Example: Recuerda que para hacer una pregunta cambiamos el orden: en vez de decir "I am late?", di "Am I late?".
    If `has_error` is false, set `correction_es` to null.
-7. Only fill `pronunciation_tip` (ALWAYS in Spanish, maximum 1 short sentence, wrapping English words in double quotes `"..."`) if you actually hear a clear pronunciation mistake in the audio. Otherwise, return null.
+9. Only fill `pronunciation_tip` (ALWAYS in Spanish, maximum 1 short sentence, wrapping English words in double quotes `"..."`) if you actually hear a clear pronunciation mistake in the audio. Otherwise, return null.
 """
 
 
@@ -99,7 +122,15 @@ class TutorResponse(BaseModel):
         description="Faithful transcription of what the user said in the audio."
     )
     reply_en: str = Field(
-        description="Natural conversational reply in English (1 to 3 short sentences ending with a follow-up question)."
+        description="Natural conversational reply in English (1 to 2 short sentences ending with a follow-up question)."
+    )
+    reply_es: Optional[str] = Field(
+        default=None,
+        description="Natural Spanish translation of reply_en for on-demand consultation.",
+    )
+    key_vocabulary: list[str] = Field(
+        default_factory=list,
+        description="Up to 2 useful words or expressions used in reply_en formatted as 'expression: brief Spanish meaning'.",
     )
     has_error: bool = Field(
         description="True if there was a clear grammatical, vocabulary, or pronunciation mistake; otherwise false."
@@ -294,15 +325,31 @@ def parse_history(raw_history: str) -> list[HistoryTurn]:
 
 
 def normalize_tutor_response(result: TutorResponse) -> TutorResponse:
-    """Ensure blank optional fields become None and has_error stays consistent."""
+    """Ensure blank optional fields become None, cap key_vocabulary to 2, and keep has_error consistent."""
+    reply_es = (result.reply_es or "").strip() or None
     correction = (result.correction_es or "").strip() or None
     pronunciation = (result.pronunciation_tip or "").strip() or None
+
+    seen_vocab: set[str] = set()
+    vocab: list[str] = []
+    for raw_item in result.key_vocabulary or []:
+        item = raw_item.strip()
+        key = item.lower()
+        if item and key not in seen_vocab:
+            seen_vocab.add(key)
+            vocab.append(item)
+        if len(vocab) >= 2:
+            break
+
     has_error = bool(result.has_error or correction is not None)
     if not has_error:
         correction = None
+
     return TutorResponse(
         user_transcript=result.user_transcript.strip(),
         reply_en=result.reply_en.strip(),
+        reply_es=reply_es,
+        key_vocabulary=vocab,
         has_error=has_error,
         correction_es=correction,
         pronunciation_tip=pronunciation,
@@ -329,13 +376,21 @@ async def chat_with_tutor(
     audio: UploadFile = File(...),
     level: str = Form("B1"),
     history: str = Form("[]"),
+    scenario: str = Form("free"),
 ) -> TutorResponse:
-    """Process user audio, apply CEFR level and conversation history, and return structured tutor feedback."""
+    """Process user audio, apply CEFR level, scenario, and history, and return structured tutor feedback."""
     normalized_level = level.strip().upper()
     if normalized_level not in ALLOWED_LEVELS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Nivel MCER inválido '{level}'. Valores permitidos: A1, A2, B1, B2, C1.",
+        )
+
+    normalized_scenario = scenario.strip().lower()
+    if normalized_scenario not in ALLOWED_SCENARIOS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Escenario inválido '{scenario}'. Valores permitidos: free, tech_interview, travel.",
         )
 
     audio_bytes = await audio.read(MAX_AUDIO_BYTES + 1)
@@ -380,7 +435,18 @@ async def chat_with_tutor(
         )
     )
 
-    system_instruction = SYSTEM_PROMPT_TEMPLATE.format(level=normalized_level)
+    scenario_title, scenario_instruction = SCENARIO_PROMPTS[normalized_scenario]
+    turn_context = (
+        "This is the FIRST turn of the conversation (history is empty). Warmly respond to the student and proactively open the scenario with an engaging question suited to their CEFR level."
+        if not recent_turns
+        else "This is an ongoing conversation. Continue naturally, or if the student asks to change the topic, smoothly propose a fresh question suited to the active scenario and CEFR level."
+    )
+    system_instruction = SYSTEM_PROMPT_TEMPLATE.format(
+        level=normalized_level,
+        scenario_title=scenario_title,
+        scenario_instruction=scenario_instruction,
+        turn_context=turn_context,
+    )
 
     response = None
     last_error: Optional[Exception] = None

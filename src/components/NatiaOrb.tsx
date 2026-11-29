@@ -9,6 +9,7 @@ interface NatiaOrbProps {
   speechPulseRef: RefObject<number>;
   onClick: () => void;
   disabled?: boolean;
+  compact?: boolean;
   ariaLabel: string;
 }
 
@@ -50,6 +51,7 @@ export function NatiaOrb({
   speechPulseRef,
   onClick,
   disabled = false,
+  compact = false,
   ariaLabel,
 }: NatiaOrbProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -209,14 +211,22 @@ export function NatiaOrb({
     };
   }, [audioLevelRef, speechPulseRef]);
 
+  const displaySize = compact ? 132 : 216;
+
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
       aria-label={ariaLabel}
-      className="relative flex items-center justify-center rounded-full outline-none transition-transform duration-200 focus-visible:ring-2 focus-visible:ring-indigo-400/60 active:scale-95 disabled:cursor-wait"
-      style={{ width: SIZE, height: SIZE, maxWidth: '86vw', maxHeight: '86vw', touchAction: 'manipulation' }}
+      className="relative flex items-center justify-center rounded-full outline-none transition-[width,height,transform] duration-300 ease-out focus-visible:ring-2 focus-visible:ring-indigo-400/60 active:scale-95 disabled:cursor-wait"
+      style={{
+        width: displaySize,
+        height: displaySize,
+        maxWidth: '64vw',
+        maxHeight: '64vw',
+        touchAction: 'manipulation',
+      }}
     >
       <canvas ref={canvasRef} style={{ width: '100%', height: '100%' }} />
     </button>

@@ -4,6 +4,14 @@
 
 :root {
   color-scheme: dark;
+  font-family:
+    'Inter',
+    -apple-system,
+    BlinkMacSystemFont,
+    'SF Pro Text',
+    'Segoe UI',
+    Roboto,
+    sans-serif;
 }
 
 html,
@@ -13,12 +21,43 @@ body,
   background-color: #090d16;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+}
+
+/* Subtle custom scrollbar for desktop browsers */
+.natia-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.2) transparent;
+}
+
+.natia-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.natia-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.natia-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.2);
+  border-radius: 9999px;
 }
 
 @keyframes natia-fade-in {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes natia-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
   }
   to {
     opacity: 1;
@@ -27,11 +66,16 @@ body,
 }
 
 .natia-fade-in {
-  animation: natia-fade-in 0.35s ease-out both;
+  animation: natia-fade-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.natia-sheet-in {
+  animation: natia-sheet-in 0.26s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .natia-fade-in {
+  .natia-fade-in,
+  .natia-sheet-in {
     animation: none;
   }
 }

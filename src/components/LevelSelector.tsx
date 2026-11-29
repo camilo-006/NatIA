@@ -11,7 +11,7 @@ export function LevelSelector({ value, onChange, disabled = false }: LevelSelect
     <div
       role="radiogroup"
       aria-label="Nivel de inglés"
-      className="flex items-center gap-0.5 rounded-full border border-white/10 bg-[#111827]/80 p-0.5 backdrop-blur"
+      className="inline-flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#0D1320] p-0.5"
     >
       {LEVELS.map((level) => {
         const active = level === value;
@@ -23,10 +23,10 @@ export function LevelSelector({ value, onChange, disabled = false }: LevelSelect
             aria-checked={active}
             disabled={disabled}
             onClick={() => onChange(level)}
-            className={`rounded-full px-2.5 py-1 text-xs font-semibold transition-all disabled:opacity-50 ${
+            className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold tracking-tight transition-all disabled:cursor-not-allowed disabled:opacity-50 ${
               active
-                ? 'bg-gradient-to-r from-[#6366F1] to-[#3B82F6] text-white shadow shadow-indigo-500/30'
-                : 'text-slate-400 hover:text-slate-200'
+                ? 'bg-indigo-500/25 text-indigo-100 ring-1 ring-inset ring-indigo-400/40'
+                : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
             }`}
           >
             {level}

@@ -1,4 +1,4 @@
-import type { HistoryTurn, Level, TutorResponse } from '../types/chat';
+import type { HistoryTurn, Level, Scenario, TutorResponse } from '../types/chat';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -52,6 +52,7 @@ export async function sendChat(
   mimeType: string,
   level: Level,
   history: HistoryTurn[],
+  scenario: Scenario = 'free',
   signal?: AbortSignal,
 ): Promise<TutorResponse> {
   const baseMime = mimeType.split(';')[0].trim() || 'audio/webm';
@@ -62,6 +63,7 @@ export async function sendChat(
   );
   form.append('level', level);
   form.append('history', JSON.stringify(history.slice(-6)));
+  form.append('scenario', scenario);
 
   const controller = new AbortController();
   let timedOut = false;
@@ -113,7 +115,24 @@ export async function sendChat(
   }
 
   try {
-    return (await response.json()) as TutorResponse;
+    const raw = (await response.json()) as Partial<TutorResponse>;
+    return {
+      user_transcript: typeof raw.user_transcript === 'string' ? raw.user_transcript : '',
+      reply_en: typeof raw.reply_en === 'string' ? raw.reply_en : '',
+      reply_es: typeof raw.reply_es === 'string' && raw.reply_es.trim() ? raw.reply_es.trim() : null,
+      key_vocabulary: Array.isArray(raw.key_vocabulary)
+        ? raw.key_vocabulary.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 2)
+        : [],
+      has_error: Boolean(raw.has_error),
+      correction_es:
+        typeof raw.correction_es === 'string' && raw.correction_es.trim()
+          ? raw.correction_es.trim()
+          : null,
+      pronunciation_tip:
+        typeof raw.pronunciation_tip === 'string' && raw.pronunciation_tip.trim()
+          ? raw.pronunciation_tip.trim()
+          : null,
+    };
   } catch {
     throw new ApiError('La respuesta del servidor no es válida.', response.status);
   }
