@@ -64,6 +64,27 @@ body,
   }
 }
 
+@keyframes natia-breathe {
+  0%,
+  100% {
+    transform: scale(0.985);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.015);
+    opacity: 0.85;
+  }
+}
+
+@keyframes natia-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .natia-fade-in {
   animation: natia-fade-in 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
@@ -72,9 +93,23 @@ body,
   animation: natia-sheet-in 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+.natia-breathe {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: natia-breathe 4.4s ease-in-out infinite;
+}
+
+.natia-orbit {
+  transform-box: view-box;
+  transform-origin: 32px 32px;
+  animation: natia-orbit 1.45s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .natia-fade-in,
-  .natia-sheet-in {
+  .natia-sheet-in,
+  .natia-breathe,
+  .natia-orbit {
     animation: none;
   }
 }

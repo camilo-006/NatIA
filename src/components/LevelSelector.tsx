@@ -14,7 +14,7 @@ export function LevelSelector({ value, onChange, disabled = false }: LevelSelect
         value={value}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value as Level)}
-        className="h-7 cursor-pointer appearance-none rounded-md border border-white/[0.08] bg-[#121212] pl-2.5 pr-6 text-xs font-medium text-[#F5F5F4] outline-none transition hover:border-white/20 focus-visible:border-[#15803D] disabled:cursor-not-allowed disabled:opacity-45"
+        className="h-7 cursor-pointer appearance-none rounded-md border border-white/[0.08] bg-[#121212] pl-2.5 pr-6 text-xs font-medium text-[#F5F5F4] outline-none transition hover:border-white/20 focus-visible:border-[#046A38] disabled:cursor-not-allowed disabled:opacity-45"
       >
         {LEVELS.map((level) => (
           <option key={level} value={level} className="bg-[#121212] text-[#FAFAFA]">

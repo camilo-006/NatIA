@@ -10,6 +10,7 @@ import {
   useAudioRecorder,
   type RecordingResult,
 } from './hooks/useAudioRecorder';
+import { useProgress } from './hooks/useProgress';
 import { useReviewNotes } from './hooks/useReviewNotes';
 import { useSpeech } from './hooks/useSpeech';
 import { ApiError, sendChat } from './services/api';
@@ -21,6 +22,8 @@ import {
   type OrbState,
   type Scenario,
 } from './types/chat';
+
+const HANDS_FREE_DELAY_MS = 1500;
 
 const STATE_LABEL: Record<OrbState, string> = {
   idle: 'Toca para hablar',
@@ -58,11 +61,18 @@ export function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [isReviewOpen, setIsReviewOpen] = useState(false);
+  const [handsFree, setHandsFree] = useState(false);
+  const [isHandsFreePending, setIsHandsFreePending] = useState(false);
 
   const turnsRef = useRef<ChatTurn[]>(turns);
   const levelRef = useRef<Level>(level);
   const scenarioRef = useRef<Scenario>(scenario);
+  const handsFreeRef = useRef(handsFree);
+  const isLoadingRef = useRef(isLoading);
+  const isRecordingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const handsFreeTimerRef = useRef<number | null>(null);
+  const scheduleHandsFreeRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     turnsRef.current = turns;
@@ -76,7 +86,16 @@ export function App() {
     scenarioRef.current = scenario;
   }, [scenario]);
 
+  useEffect(() => {
+    handsFreeRef.current = handsFree;
+  }, [handsFree]);
+
+  useEffect(() => {
+    isLoadingRef.current = isLoading;
+  }, [isLoading]);
+
   const { notes, addNote, removeNote, clearNotes } = useReviewNotes();
+  const { progress, recordTurn, removeVocabularyItem, clearVocabulary } = useProgress();
 
   const {
     isSupported: speechSupported,
@@ -89,8 +108,23 @@ export function App() {
     stop: stopSpeech,
   } = useSpeech();
 
+  const cancelHandsFreeTimer = useCallback(() => {
+    if (handsFreeTimerRef.current !== null) {
+      window.clearTimeout(handsFreeTimerRef.current);
+      handsFreeTimerRef.current = null;
+    }
+    setIsHandsFreePending(false);
+  }, []);
+
+  const disableHandsFree = useCallback(() => {
+    cancelHandsFreeTimer();
+    handsFreeRef.current = false;
+    setHandsFree(false);
+  }, [cancelHandsFreeTimer]);
+
   const submitRecording = useCallback(
     async (recording: RecordingResult) => {
+      cancelHandsFreeTimer();
       const activeLevel = levelRef.current;
       const activeScenario = scenarioRef.current;
 
@@ -115,6 +149,7 @@ export function App() {
           level: activeLevel,
         };
         setTurns((prev) => [...prev, turn]);
+        recordTurn(result.key_vocabulary);
 
         if (result.correction_es) {
           addNote({
@@ -126,9 +161,14 @@ export function App() {
           });
         }
 
-        speakTurn(result.reply_en, result.correction_es, result.pronunciation_tip);
+        speakTurn(result.reply_en, result.correction_es, result.pronunciation_tip, () => {
+          if (handsFreeRef.current) {
+            scheduleHandsFreeRef.current();
+          }
+        });
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return;
+        disableHandsFree();
         setApiError(
           error instanceof ApiError
             ? error.message
@@ -139,7 +179,7 @@ export function App() {
         abortRef.current = null;
       }
     },
-    [addNote, speakTurn],
+    [addNote, cancelHandsFreeTimer, disableHandsFree, recordTurn, speakTurn],
   );
 
   const handleAutoStop = useCallback(
@@ -160,6 +200,43 @@ export function App() {
     clearError: clearRecorderError,
   } = useAudioRecorder({ onAutoStop: handleAutoStop });
 
+  useEffect(() => {
+    isRecordingRef.current = isRecording;
+  }, [isRecording]);
+
+  // Disable hands-free mode automatically if microphone permission is denied or recording fails.
+  useEffect(() => {
+    if (recorderError) {
+      disableHandsFree();
+    }
+  }, [disableHandsFree, recorderError]);
+
+  const scheduleHandsFreeRecording = useCallback(() => {
+    cancelHandsFreeTimer();
+    if (!handsFreeRef.current || isLoadingRef.current || isRecordingRef.current) {
+      return;
+    }
+    setIsHandsFreePending(true);
+    handsFreeTimerRef.current = window.setTimeout(() => {
+      handsFreeTimerRef.current = null;
+      setIsHandsFreePending(false);
+      if (!handsFreeRef.current || isLoadingRef.current || isRecordingRef.current) {
+        return;
+      }
+      void startRecording().then((started) => {
+        if (!started) {
+          disableHandsFree();
+        }
+      });
+    }, HANDS_FREE_DELAY_MS);
+  }, [cancelHandsFreeTimer, disableHandsFree, startRecording]);
+
+  useEffect(() => {
+    scheduleHandsFreeRef.current = scheduleHandsFreeRecording;
+  }, [scheduleHandsFreeRecording]);
+
+  useEffect(() => cancelHandsFreeTimer, [cancelHandsFreeTimer]);
+
   const orbState: OrbState = isRecording
     ? 'listening'
     : isLoading
@@ -174,22 +251,31 @@ export function App() {
 
     if (isSpeaking) {
       stopSpeech();
+      cancelHandsFreeTimer();
       return;
     }
 
     if (isRecording) {
+      cancelHandsFreeTimer();
       const result = await stopRecording();
       if (result) {
         await submitRecording(result);
       } else {
+        disableHandsFree();
         setApiError('No se detectó audio. Inténtalo de nuevo.');
       }
       return;
     }
 
+    cancelHandsFreeTimer();
     setApiError(null);
-    await startRecording();
+    const started = await startRecording();
+    if (!started) {
+      disableHandsFree();
+    }
   }, [
+    cancelHandsFreeTimer,
+    disableHandsFree,
     isLoading,
     isRecording,
     isSpeaking,
@@ -200,25 +286,40 @@ export function App() {
     unlockSpeech,
   ]);
 
+  const handleToggleHandsFree = useCallback(() => {
+    unlockSpeech();
+    setHandsFree((prev) => {
+      const next = !prev;
+      handsFreeRef.current = next;
+      if (!next) {
+        cancelHandsFreeTimer();
+      }
+      return next;
+    });
+  }, [cancelHandsFreeTimer, unlockSpeech]);
+
   const handleReplay = useCallback(
     (text: string) => {
       if (isRecording || isLoading) return;
+      cancelHandsFreeTimer();
       unlockSpeech();
       speak(text);
     },
-    [isLoading, isRecording, speak, unlockSpeech],
+    [cancelHandsFreeTimer, isLoading, isRecording, speak, unlockSpeech],
   );
 
   const handleReplayFeedback = useCallback(
     (correctionEs?: string | null, pronunciationTip?: string | null) => {
       if (isRecording || isLoading) return;
+      cancelHandsFreeTimer();
       unlockSpeech();
       speakFeedback(correctionEs, pronunciationTip);
     },
-    [isLoading, isRecording, speakFeedback, unlockSpeech],
+    [cancelHandsFreeTimer, isLoading, isRecording, speakFeedback, unlockSpeech],
   );
 
   const clearSession = useCallback(() => {
+    cancelHandsFreeTimer();
     abortRef.current?.abort();
     stopSpeech();
     cancelRecording();
@@ -226,11 +327,12 @@ export function App() {
     setApiError(null);
     clearRecorderError();
     setIsLoading(false);
-  }, [cancelRecording, clearRecorderError, stopSpeech]);
+  }, [cancelHandsFreeTimer, cancelRecording, clearRecorderError, stopSpeech]);
 
   const handleScenarioChange = useCallback(
     (nextScenario: Scenario) => {
       if (nextScenario === scenario) return;
+      cancelHandsFreeTimer();
       abortRef.current?.abort();
       stopSpeech();
       cancelRecording();
@@ -240,7 +342,7 @@ export function App() {
       clearRecorderError();
       setIsLoading(false);
     },
-    [cancelRecording, clearRecorderError, scenario, stopSpeech],
+    [cancelHandsFreeTimer, cancelRecording, clearRecorderError, scenario, stopSpeech],
   );
 
   const dismissError = useCallback(() => {
@@ -262,6 +364,7 @@ export function App() {
   }, [orbState]);
 
   const hasConversation = turns.length > 0;
+  const savedItemsCount = notes.length + progress.vocabulary.length;
 
   return (
     <div className="mx-auto flex h-dvh max-w-2xl flex-col overflow-hidden bg-[#0A0A0A] text-[#FAFAFA] sm:border-x sm:border-white/[0.08]">
@@ -280,19 +383,19 @@ export function App() {
             <button
               type="button"
               onClick={() => setIsReviewOpen(true)}
-              aria-label={`Abrir notas (${notes.length})`}
+              aria-label={`Abrir progreso y notas (${savedItemsCount})`}
               className="text-xs font-medium text-[#A1A1AA] transition-colors hover:text-[#FAFAFA]"
             >
               Notas{' '}
-              <span className={notes.length > 0 ? 'text-[#F5F5F4]' : 'text-[#71717A]'}>
-                ({notes.length})
+              <span className={savedItemsCount > 0 ? 'text-[#F5F5F4]' : 'text-[#71717A]'}>
+                ({savedItemsCount})
               </span>
             </button>
 
             <button
               type="button"
               onClick={clearSession}
-              disabled={turns.length === 0 && !errorMessage && !isLoading && !isRecording}
+              disabled={turns.length === 0 && !errorMessage && !isLoading && !isRecording && !isHandsFreePending}
               aria-label="Reiniciar sesión"
               title="Reiniciar sesión"
               className="flex h-7 w-7 items-center justify-center rounded-md text-[#71717A] transition-colors hover:bg-white/[0.05] hover:text-[#FAFAFA] disabled:cursor-not-allowed disabled:opacity-30"
@@ -314,7 +417,15 @@ export function App() {
         {!hasConversation ? (
           <div className="flex h-full flex-col justify-center">
             <div className="natia-fade-in max-w-md space-y-3">
-              <p className="text-xs text-[#71717A]">Nivel {level}</p>
+              <p className="text-xs text-[#71717A]">
+                Nivel {level}
+                {progress.totalTurns > 0 && (
+                  <>
+                    {' '}· Racha {progress.streak}d · {progress.totalTurns}{' '}
+                    {progress.totalTurns === 1 ? 'turno' : 'turnos'}
+                  </>
+                )}
+              </p>
               <h2 className="font-editorial text-[32px] leading-[1.2] tracking-[-0.01em] text-[#FAFAFA] sm:text-[36px]">
                 {activeScenarioMeta.label}
               </h2>
@@ -367,29 +478,73 @@ export function App() {
             compact={hasConversation}
             ariaLabel={orbAriaLabel}
           />
-          <p
-            aria-live="polite"
-            className={`text-xs transition-colors ${
-              orbState === 'listening' ? 'text-[#F5F5F4]' : 'text-[#71717A]'
-            }`}
-          >
-            {STATE_LABEL[orbState]}
-            {orbState === 'listening' && (
-              <span className="ml-2 tabular-nums text-[#A1A1AA]">
-                {formatTime(elapsed)} / {formatTime(MAX_RECORDING_SECONDS)}
-              </span>
+
+          <div aria-live="polite" className="flex min-h-[18px] items-center gap-2 text-xs">
+            {isHandsFreePending ? (
+              <>
+                <span className="text-[#A1A1AA]">Tu turno en breve...</span>
+                <button
+                  type="button"
+                  onClick={cancelHandsFreeTimer}
+                  className="text-[#FAFAFA] underline decoration-white/30 underline-offset-4 transition-colors hover:decoration-[#FAFAFA]"
+                >
+                  Cancelar
+                </button>
+              </>
+            ) : (
+              <p
+                className={`transition-colors ${
+                  orbState === 'listening' ? 'text-[#FAFAFA]' : 'text-[#71717A]'
+                }`}
+              >
+                {STATE_LABEL[orbState]}
+                {orbState === 'listening' && (
+                  <span className="ml-2 tabular-nums text-[#A1A1AA]">
+                    {formatTime(elapsed)} / {formatTime(MAX_RECORDING_SECONDS)}
+                  </span>
+                )}
+              </p>
             )}
-          </p>
+          </div>
+
+          {/* Minimal Hands-Free toggle */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={handsFree}
+            onClick={handleToggleHandsFree}
+            className="mt-0.5 inline-flex items-center gap-2.5 text-xs text-[#A1A1AA] transition-colors hover:text-[#FAFAFA] outline-none focus-visible:text-[#FAFAFA]"
+          >
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-[18px] w-8 items-center rounded-full border transition-colors duration-200 ${
+                handsFree
+                  ? 'border-[#046A38] bg-[#046A38]'
+                  : 'border-white/[0.14] bg-[#121212]'
+              }`}
+            >
+              <span
+                className={`h-3 w-3 rounded-full bg-[#FAFAFA] transition-transform duration-200 ${
+                  handsFree ? 'translate-x-[15px]' : 'translate-x-[2px]'
+                }`}
+              />
+            </span>
+            <span>Modo continuo</span>
+          </button>
         </div>
       </footer>
 
-      {/* Review notes drawer */}
+      {/* Review notes & local progress drawer */}
       <ReviewDrawer
         open={isReviewOpen}
         notes={notes}
+        progress={progress}
         onClose={() => setIsReviewOpen(false)}
         onRemove={removeNote}
         onClearAll={clearNotes}
+        onRemoveVocabulary={removeVocabularyItem}
+        onClearVocabulary={clearVocabulary}
+        onReplay={handleReplay}
         onReplayFeedback={handleReplayFeedback}
         canSpeak={speechSupported}
         disableReplay={isRecording || isLoading}

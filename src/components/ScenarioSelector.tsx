@@ -25,7 +25,7 @@ export function ScenarioSelector({ value, onChange, disabled = false }: Scenario
             onClick={() => onChange(item.id)}
             className={`relative -mb-px whitespace-nowrap pb-2.5 pt-1 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
               active
-                ? 'text-[#FAFAFA] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#15803D]'
+                ? 'text-[#FAFAFA] after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-[#046A38]'
                 : 'text-[#71717A] hover:text-[#A1A1AA]'
             }`}
           >

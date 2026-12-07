@@ -158,7 +158,7 @@ export function useSpeech() {
     setIsSpeaking(false);
   }, []);
 
-  const playSegments = useCallback((segments: SpeechSegment[]) => {
+  const playSegments = useCallback((segments: SpeechSegment[], onComplete?: () => void) => {
     if (!isSupported) return;
     const valid = segments.filter((s) => s.text.trim().length > 0);
     if (valid.length === 0) return;
@@ -171,11 +171,14 @@ export function useSpeech() {
 
     setIsSpeaking(true);
 
-    const finishSession = () => {
+    const finishSession = (notifyComplete: boolean) => {
       if (sessionIdRef.current !== activeSession) return;
       utterancesRef.current = [];
       pulseRef.current = 0;
       setIsSpeaking(false);
+      if (notifyComplete) {
+        onComplete?.();
+      }
     };
 
     const queue: SpeechSynthesisUtterance[] = [];
@@ -208,7 +211,7 @@ export function useSpeech() {
       utterance.onend = () => {
         if (sessionIdRef.current !== activeSession) return;
         if (isLast) {
-          finishSession();
+          finishSession(true);
         }
       };
       utterance.onerror = () => {
@@ -232,19 +235,19 @@ export function useSpeech() {
 
   /** Speak an English-only sentence. */
   const speak = useCallback(
-    (text: string) => {
+    (text: string, onComplete?: () => void) => {
       if (!text.trim()) return;
-      playSegments([{ text, lang: 'en' }]);
+      playSegments([{ text, lang: 'en' }], onComplete);
     },
     [playSegments],
   );
 
   /** Speak a Spanish correction/tip while pronouncing quoted English words natively. */
   const speakFeedback = useCallback(
-    (correctionEs?: string | null, pronunciationTip?: string | null) => {
+    (correctionEs?: string | null, pronunciationTip?: string | null, onComplete?: () => void) => {
       const combined = [correctionEs?.trim(), pronunciationTip?.trim()].filter(Boolean).join('. ');
       if (!combined) return;
-      playSegments(splitBilingualFeedback(combined));
+      playSegments(splitBilingualFeedback(combined), onComplete);
     },
     [playSegments],
   );
@@ -254,7 +257,12 @@ export function useSpeech() {
    * a correction or pronunciation tip in Spanish, speak it right after with bilingual voices.
    */
   const speakTurn = useCallback(
-    (replyEn: string, correctionEs?: string | null, pronunciationTip?: string | null) => {
+    (
+      replyEn: string,
+      correctionEs?: string | null,
+      pronunciationTip?: string | null,
+      onComplete?: () => void,
+    ) => {
       const segments: SpeechSegment[] = [];
       if (replyEn.trim()) {
         segments.push({ text: replyEn.trim(), lang: 'en' });
@@ -265,7 +273,7 @@ export function useSpeech() {
       if (feedbackText) {
         segments.push(...splitBilingualFeedback(feedbackText));
       }
-      playSegments(segments);
+      playSegments(segments, onComplete);
     },
     [playSegments],
   );

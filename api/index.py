@@ -3,10 +3,11 @@ import json
 import logging
 import mimetypes
 import os
+import time
 from typing import Literal, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, status
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
@@ -17,25 +18,30 @@ load_dotenv()
 
 logger = logging.getLogger("natia.api")
 
-GEMINI_MODEL = "gemini-3.5-flash-lite"
+APP_VERSION = "1.2.0"
+GEMINI_MODEL = "gemini-3.8-flash"
 MODELS_FALLBACK = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-3.8-flash-lite",
 ]
 MODEL_THINKING_LEVELS: dict[str, types.ThinkingLevel] = {
-    "gemini-3.5-flash-lite": types.ThinkingLevel.MINIMAL,
-    "gemini-3.5-flash": types.ThinkingLevel.MINIMAL,
+    "gemini-3.8-flash": types.ThinkingLevel.MINIMAL,
+    "gemini-3.8-flash-lite": types.ThinkingLevel.MINIMAL,
 }
+FALLBACK_ERROR_TOKENS = ("503", "429", "high demand", "unavailable", "overloaded")
 MAX_AUDIO_BYTES = 4 * 1024 * 1024  # 4 MB limit (Vercel payload safety margin)
 MAX_HISTORY_TURNS = 6
 MAX_HISTORY_CHARS = 12_000
 MAX_TURN_TEXT_CHARS = 1_500
+RATE_LIMIT_MAX_REQUESTS = 100
+RATE_LIMIT_WINDOW_SECONDS = 3600
 VERCEL_TOTAL_TIMEOUT_SECONDS = 9.0
 VERCEL_PRIMARY_TIMEOUT_SECONDS = 5.0
 LOCAL_PER_MODEL_TIMEOUT_SECONDS = 12.0
 ALLOWED_LEVELS = {"A1", "A2", "B1", "B2", "C1"}
 ALLOWED_SCENARIOS = {"free", "tech_interview", "travel"}
+
+_rate_limit_store: dict[str, list[float]] = {}
 
 SCENARIO_PROMPTS: dict[str, tuple[str, str]] = {
     "free": (
@@ -101,8 +107,10 @@ CONVERSATION STATE: {turn_context}
 RULES:
 1. Listen carefully to the user's audio (meaning, grammar, and pronunciation).
 2. Transcribe faithfully what the user actually said in `user_transcript` (do not silently fix their mistakes in the transcript).
-3. Respond naturally in `reply_en` staying strictly in character for the active scenario (1 to 2 short sentences in English, ending with an engaging follow-up question).
-   - If this is the first turn (empty history) or the user asks to change the topic, always propose an engaging opening question tailored to the active scenario and CEFR level.
+3. Be conversationally proactive in `reply_en` while staying strictly in character for the active scenario:
+   - Keep `reply_en` natural, spoken-friendly, and concise (2 to 3 short sentences maximum so voice playback stays fast and agile), always ending with an engaging open-ended question.
+   - If the user replies with monosyllables, fewer than 4 words, or hesitation (e.g., "yes", "no", "good", "okay", "I don't know"), briefly validate their answer in English and immediately launch an interesting open-ended question or a quick mini-challenge tailored to their CEFR level ({level}) and the active scenario ({scenario_title}).
+   - If this is the first turn (empty history) or the user asks to change the topic, proactively open with an engaging question tailored to the active scenario and CEFR level.
 4. NEVER put grammar explanations, translations, or corrections inside `reply_en`. `reply_en` is ONLY for the natural English conversation.
 5. Always fill `reply_es` with a natural, accurate Spanish translation of your `reply_en`.
 6. Fill `key_vocabulary` with up to 2 useful English words, phrasal verbs, or expressions that actually appear in `reply_en`, each formatted as `"expression: significado breve en español"` (for example, `"to deploy: desplegar en producción"`). Keep them genuinely helpful for the student's CEFR level.
@@ -122,7 +130,7 @@ class TutorResponse(BaseModel):
         description="Faithful transcription of what the user said in the audio."
     )
     reply_en: str = Field(
-        description="Natural conversational reply in English (1 to 2 short sentences ending with a follow-up question)."
+        description="Natural, spoken-friendly conversational reply in English (2 to 3 short sentences max, ending with an engaging open-ended question)."
     )
     reply_es: Optional[str] = Field(
         default=None,
@@ -150,17 +158,68 @@ class HistoryTurn(BaseModel):
     text: str
 
 
-app = FastAPI(title="NatIA API")
+app = FastAPI(title="NatIA API", version=APP_VERSION)
+
+
+def get_client_ip(request: Request) -> str:
+    """Extract client IP from x-forwarded-for (Vercel) with fallback to request.client.host."""
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if forwarded_for:
+        first_ip = forwarded_for.split(",", 1)[0].strip()
+        if first_ip:
+            return first_ip
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def enforce_rate_limit(client_ip: str) -> None:
+    """Lightweight in-memory sliding-window anti-loop guard (100 requests/hour per IP)."""
+    now = time.time()
+    cutoff = now - RATE_LIMIT_WINDOW_SECONDS
+
+    expired_ips: list[str] = []
+    for ip, timestamps in _rate_limit_store.items():
+        valid = [ts for ts in timestamps if ts > cutoff]
+        if valid:
+            _rate_limit_store[ip] = valid
+        else:
+            expired_ips.append(ip)
+    for ip in expired_ips:
+        del _rate_limit_store[ip]
+
+    recent = _rate_limit_store.get(client_ip, [])
+    if len(recent) >= RATE_LIMIT_MAX_REQUESTS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Se pausó temporalmente la sesión por exceso de peticiones seguidas. Intenta de nuevo en unos minutos.",
+        )
+
+    recent.append(now)
+    _rate_limit_store[client_ip] = recent
+
+
+def should_fallback_to_next_model(exc: Exception) -> bool:
+    """Switch to the next fallback model only on 503, 429, or explicit high-demand/availability errors."""
+    if isinstance(exc, genai_errors.APIError):
+        if exc.code in {429, 503}:
+            return True
+        err_text = (exc.message or str(exc)).lower()
+        return any(token in err_text for token in FALLBACK_ERROR_TOKENS)
+
+    err_text = str(exc).lower()
+    return any(token in err_text for token in FALLBACK_ERROR_TOKENS)
 
 
 def raise_for_gemini_error(exc: Exception) -> None:
-    """Log the upstream Gemini error and raise a clean user-facing HTTPException."""
+    """Log the upstream Gemini error and propagate its real message for debugging."""
     logger.error("Gemini request failed (%s): %s", type(exc).__name__, exc, exc_info=True)
 
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        detail_msg = str(exc).strip() or "Timeout esperando respuesta de Gemini."
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="NatIA tardó demasiado en responder (HTTP 504). Inténtalo de nuevo en unos segundos.",
+            detail=f"NatIA tardó demasiado en responder (HTTP 504): {detail_msg}",
         ) from exc
 
     if isinstance(exc, genai_errors.APIError):
@@ -171,31 +230,31 @@ def raise_for_gemini_error(exc: Exception) -> None:
         if code in {401, 403} or "api_key_invalid" in lower_msg or "api key not valid" in lower_msg:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="La GEMINI_API_KEY es inválida o no tiene permisos. Verifica tu clave en Google AI Studio.",
+                detail=f"La GEMINI_API_KEY es inválida o no tiene permisos (HTTP {code}): {msg}",
             ) from exc
 
         if code == 404:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="El modelo de Gemini configurado no está disponible en la API (HTTP 404).",
+                detail=f"El modelo de Gemini configurado no está disponible en la API (HTTP 404): {msg}",
             ) from exc
 
         if code == 429 or "resource_exhausted" in lower_msg or "quota" in lower_msg:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Se alcanzó el límite de cuota o peticiones por minuto de tu GEMINI_API_KEY (HTTP 429). Espera unos segundos e inténtalo de nuevo.",
+                detail=f"Se alcanzó el límite de cuota o peticiones por minuto de Gemini (HTTP 429): {msg}",
             ) from exc
 
         if code == 400 or "invalid_argument" in lower_msg:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No pude procesar el audio enviado. Intenta grabar de nuevo.",
+                detail=f"Error en la solicitud a Gemini (HTTP 400): {msg}",
             ) from exc
 
         if code == 504 or "deadline_exceeded" in lower_msg or "timeout" in lower_msg:
             raise HTTPException(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                detail="NatIA tardó demasiado en responder (HTTP 504). Inténtalo de nuevo en unos segundos.",
+                detail=f"NatIA tardó demasiado en responder (HTTP 504): {msg}",
             ) from exc
 
         if code in {500, 502, 503} or any(
@@ -203,24 +262,24 @@ def raise_for_gemini_error(exc: Exception) -> None:
         ):
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Los servidores de Gemini están temporalmente saturados (HTTP 503). Intenta en unos segundos.",
+                detail=f"Los servidores de Gemini están temporalmente saturados (HTTP {code}): {msg}",
             ) from exc
 
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Error de comunicación con la API de Gemini (HTTP {code}). Inténtalo de nuevo.",
+            detail=f"Error de comunicación con la API de Gemini (HTTP {code}): {msg}",
         ) from exc
 
-    err_text = str(exc).lower()
-    if "timeout" in err_text or "timed out" in err_text:
+    err_msg = str(exc).strip() or type(exc).__name__
+    if "timeout" in err_msg.lower() or "timed out" in err_msg.lower():
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail="Tiempo de espera agotado al conectar con Gemini (HTTP 504). Inténtalo de nuevo en unos segundos.",
+            detail=f"Tiempo de espera agotado al conectar con Gemini (HTTP 504): {err_msg}",
         ) from exc
 
     raise HTTPException(
         status_code=status.HTTP_502_BAD_GATEWAY,
-        detail="Error de red al comunicarse con Gemini. Inténtalo de nuevo en unos segundos.",
+        detail=f"Error al comunicarse con Gemini ({type(exc).__name__}): {err_msg}",
     ) from exc
 
 
@@ -274,36 +333,30 @@ def resolve_audio_mime_type(upload: UploadFile, audio_bytes: bytes) -> str:
 
 
 def parse_history(raw_history: str) -> list[HistoryTurn]:
-    """Parse, validate, and normalize recent conversation history JSON (capped to last 6 turns)."""
+    """Parse and normalize recent conversation history JSON (capped to last 6 turns); fallback to [] on malformed JSON."""
+    if not raw_history or not raw_history.strip():
+        return []
+
     if len(raw_history) > MAX_HISTORY_CHARS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El campo 'history' supera el tamaño máximo permitido.",
-        )
+        logger.warning("History payload exceeded %d chars; falling back to empty history.", MAX_HISTORY_CHARS)
+        return []
 
     try:
         decoded = json.loads(raw_history)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El campo 'history' no contiene un JSON válido.",
-        ) from exc
+    except json.JSONDecodeError:
+        logger.warning("Malformed history JSON received; falling back to empty history.")
+        return []
 
     if not isinstance(decoded, list):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El campo 'history' debe ser una lista JSON de turnos.",
-        )
+        logger.warning("History JSON is not a list; falling back to empty history.")
+        return []
 
     cleaned: list[HistoryTurn] = []
-    for item in decoded[-(MAX_HISTORY_TURNS * 2) :]:
+    for item in decoded[-MAX_HISTORY_TURNS:]:
         try:
             turn = HistoryTurn.model_validate(item)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cada turno del historial debe incluir 'role' ('user' o 'model') y 'text'.",
-            ) from exc
+        except Exception:
+            continue
         text = turn.text.strip()[:MAX_TURN_TEXT_CHARS]
         if not text:
             continue
@@ -313,7 +366,7 @@ def parse_history(raw_history: str) -> list[HistoryTurn]:
         else:
             cleaned.append(HistoryTurn(role=turn.role, text=text))
 
-    # Keep the most recent turns and ensure alternating user -> model sequence
+    # Keep the last 6 turns and ensure alternating user -> model sequence
     # so appending the incoming user audio never produces consecutive same-role turns.
     turns = cleaned[-MAX_HISTORY_TURNS:]
     while turns and turns[0].role != "user":
@@ -358,27 +411,27 @@ def normalize_tutor_response(result: TutorResponse) -> TutorResponse:
 
 @app.get("/api/health")
 @app.get("/health")
-def health_check() -> dict[str, object]:
-    """Return basic service health status and whether GEMINI_API_KEY is configured."""
-    has_key = bool((os.environ.get("GEMINI_API_KEY") or "").strip().strip("\"'"))
+def health_check() -> dict[str, str]:
+    """Return service health status and current API version."""
     return {
         "status": "ok",
         "app": "NatIA",
-        "model": GEMINI_MODEL,
-        "fallback_models": MODELS_FALLBACK,
-        "api_key_configured": has_key,
+        "version": APP_VERSION,
     }
 
 
 @app.post("/api/chat", response_model=TutorResponse)
 @app.post("/chat", response_model=TutorResponse)
 async def chat_with_tutor(
+    request: Request,
     audio: UploadFile = File(...),
     level: str = Form("B1"),
     history: str = Form("[]"),
     scenario: str = Form("free"),
 ) -> TutorResponse:
     """Process user audio, apply CEFR level, scenario, and history, and return structured tutor feedback."""
+    enforce_rate_limit(get_client_ip(request))
+
     normalized_level = level.strip().upper()
     if normalized_level not in ALLOWED_LEVELS:
         raise HTTPException(
@@ -403,7 +456,7 @@ async def chat_with_tutor(
     if len(audio_bytes) > MAX_AUDIO_BYTES:
         raise HTTPException(
             status_code=413,
-            detail="El archivo de audio supera el límite de 4 MB.",
+            detail="El archivo de audio supera el límite de 4 MB. Intenta grabar una intervención más corta.",
         )
 
     mime_type = resolve_audio_mime_type(audio, audio_bytes)
@@ -496,41 +549,13 @@ async def chat_with_tutor(
                 )
                 logger.info("Gemini response succeeded with model=%s", model_name)
                 break
-            except asyncio.TimeoutError as exc:
-                last_error = exc
-                logger.warning("Gemini model=%s timed out after %.1fs", model_name, attempt_timeout)
-                continue
-            except genai_errors.APIError as exc:
-                last_error = exc
-                err_text = (exc.message or str(exc)).lower()
-                is_retryable_on_fallback = (
-                    exc.code in {404, 429, 500, 502, 503, 504}
-                    or "503" in err_text
-                    or "429" in err_text
-                    or "high demand" in err_text
-                    or "overloaded" in err_text
-                    or "unavailable" in err_text
-                    or "resource_exhausted" in err_text
-                )
-                if is_retryable_on_fallback:
-                    logger.warning(
-                        "Gemini model=%s failed with retryable error (code=%s); trying fallback",
-                        model_name,
-                        exc.code,
-                    )
-                    continue
-                raise_for_gemini_error(exc)
             except Exception as exc:
                 last_error = exc
-                err_text = str(exc).lower()
-                if any(
-                    token in err_text
-                    for token in ("503", "429", "high demand", "overloaded", "unavailable", "timeout")
-                ):
+                if should_fallback_to_next_model(exc):
                     logger.warning(
-                        "Gemini model=%s failed with transient %s; trying fallback",
+                        "Gemini model=%s failed with retryable error (%s); trying fallback",
                         model_name,
-                        type(exc).__name__,
+                        exc,
                     )
                     continue
                 raise_for_gemini_error(exc)
