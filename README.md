@@ -1,6 +1,6 @@
 # NatIA — English Conversation Tutor PWA
 
-Aplicación Web Progresiva (PWA) para practicar conversación en inglés con una tutora nativa impulsada por **Google Gemini (`gemini-3.8-flash` / `gemini-3.8-flash-lite`)**. Combina interacción de voz en inglés con retroalimentación gramatical, vocabulario clave y consejos de pronunciación en español.
+Aplicación Web Progresiva (PWA) para practicar conversación en inglés con una tutora nativa impulsada por **Google Gemini (`gemini-3.6-flash` / `gemini-3.5-flash`)**. Combina interacción de voz en inglés con retroalimentación gramatical, vocabulario clave y consejos de pronunciación en español.
 
 > **Fuente de verdad técnica:** [reglas.md](./reglas.md)
 
@@ -28,7 +28,7 @@ Aplicación Web Progresiva (PWA) para practicar conversación en inglés con una
 ### Sprint 3 (v1.2) — Presencia Viva y Beta Privada
 - **Parte 1 — Backend y Reglas (Completado):**
   - Documentación de reglas v1.2 en `reglas.md` (diseño editorial, Presencia Viva, Beta Privada y persistencia *local-first*).
-  - **Modelos activos y fallback estricto (`api/index.py`):** `gemini-3.8-flash` → `gemini-3.8-flash-lite`, saltando de modelo únicamente ante `503`, `429` o mensajes con `high demand` / `unavailable` / `overloaded` y propagando el mensaje real en cualquier otro error.
+  - **Modelos activos y fallback estricto (`api/index.py`):** `gemini-3.6-flash` → `gemini-3.5-flash`, saltando de modelo únicamente ante `503`, `429` o mensajes con `high demand` / `unavailable` / `overloaded` y propagando el mensaje real en cualquier otro error.
   - **Protección anti-bucle ligera:** Rate limiter en memoria con ventana deslizante de **100 peticiones/hora por IP** (`x-forwarded-for` con respaldo en `request.client.host`) y limpieza automática de timestamps mayores a 3600s.
   - **Contexto y audio optimizados para Beta Privada (~4 usuarios):** Límite de **4 MB** por audio y conservación de los últimos **6 turnos** de historial (con fallback seguro a `[]` si llega JSON malformado).
   - **System Prompt Proactivo:** Detecta respuestas breves (< 4 palabras), monosílabos o dudas para validar en inglés y lanzar una pregunta abierta o mini-reto adaptado al nivel MCER y escenario activo, manteniendo `reply_en` conciso (2 a 3 oraciones).
@@ -50,7 +50,7 @@ Aplicación Web Progresiva (PWA) para practicar conversación en inglés con una
 | **Audio Entrada** | `MediaRecorder API` + `Web Audio API` | Detección dinámica de formato + análisis RMS en tiempo real. |
 | **Audio Salida** | `Web Speech API` (`speechSynthesis`) | TTS bilingüe (`en-US`/`en-GB` + `es-*`) + warm-up iOS. |
 | **Backend** | Python + FastAPI (`v1.2.0`) | Función Serverless en `/api/index.py` con protección anti-bucle. |
-| **IA** | `google-genai` (`gemini-3.8-flash` / `gemini-3.8-flash-lite`) | Audio multimodal + `response_schema=TutorResponse` (Pydantic v2). |
+| **IA** | `google-genai` (`gemini-3.6-flash` / `gemini-3.5-flash`) | Audio multimodal + `response_schema=TutorResponse` (Pydantic v2). |
 | **Despliegue** | Vercel | Frontend estático + FastAPI Serverless en el mismo repositorio. |
 
 ---

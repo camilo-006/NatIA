@@ -19,14 +19,14 @@ load_dotenv()
 logger = logging.getLogger("natia.api")
 
 APP_VERSION = "1.2.0"
-GEMINI_MODEL = "gemini-3.8-flash"
+GEMINI_MODEL = "gemini-3.6-flash"
 MODELS_FALLBACK = [
-    "gemini-3.8-flash",
-    "gemini-3.8-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
 ]
 MODEL_THINKING_LEVELS: dict[str, types.ThinkingLevel] = {
-    "gemini-3.8-flash": types.ThinkingLevel.MINIMAL,
-    "gemini-3.8-flash-lite": types.ThinkingLevel.MINIMAL,
+    "gemini-3.6-flash": types.ThinkingLevel.LOW,
+    "gemini-3.5-flash": types.ThinkingLevel.MINIMAL,
 }
 FALLBACK_ERROR_TOKENS = ("503", "429", "high demand", "unavailable", "overloaded")
 MAX_AUDIO_BYTES = 4 * 1024 * 1024  # 4 MB limit (Vercel payload safety margin)
@@ -507,7 +507,12 @@ async def chat_with_tutor(
     loop = asyncio.get_running_loop()
     deadline = loop.time() + VERCEL_TOTAL_TIMEOUT_SECONDS if is_vercel else None
 
-    async with genai.Client(api_key=api_key).aio as aclient:
+    client_http_options = (
+        types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1))
+        if hasattr(types, "HttpRetryOptions")
+        else None
+    )
+    async with genai.Client(api_key=api_key, http_options=client_http_options).aio as aclient:
         for idx, model_name in enumerate(MODELS_FALLBACK):
             has_next = idx < len(MODELS_FALLBACK) - 1
             if deadline is not None:
